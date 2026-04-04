@@ -200,11 +200,24 @@ export class LobbyScene extends Phaser.Scene {
             }
 
             // 3. Join the room
-            await this.joinRoom(targetRoom);
+            if (targetRoom && targetRoom.id) {
+                await this.joinRoom(targetRoom);
+            } else {
+                throw new Error("Não foi possível obter um ID de sala válido.");
+            }
         } catch (e) {
             console.error("[Lobby] Error in findOrCreateAndJoin:", e);
-            this.instructionText.setText("Erro na conexão: " + (e.message || "Erro desconhecido"));
-            alert("Não foi possível entrar na sala. Verifique sua conexão ou se o banco de dados está online.");
+            let userMsg = "Erro na conexão: ";
+            if (e.message && e.message.includes("failed to fetch")) {
+                userMsg += "O servidor Supabase está offline ou pausado.";
+            } else if (e.message) {
+                userMsg += e.message;
+            } else {
+                userMsg += "Ocorreu um erro desconhecido ao entrar na sala.";
+            }
+
+            this.instructionText.setText(userMsg);
+            alert(userMsg + "\n\nVerifique se o projeto Supabase foi pausado por inatividade no dashboard da Supabase.");
         }
     }
 
