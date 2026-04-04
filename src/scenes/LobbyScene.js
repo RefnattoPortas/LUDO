@@ -46,6 +46,7 @@ export class LobbyScene extends Phaser.Scene {
         }).setOrigin(0.5);
 
         // Create Room Cards (Vertical List)
+        this.roomsContainer = this.add.container(0, 0);
         this.createAddButtons(cx, 170);
 
         // Waiting Overlay (hidden by default)
@@ -116,6 +117,7 @@ export class LobbyScene extends Phaser.Scene {
             edge.clear().lineStyle(2, color, 0.6).strokeRoundedRect(-w/2, -h/2, w, h, 14);
         });
 
+        if (this.roomsContainer) this.roomsContainer.add(container);
         return container;
     }
 
@@ -138,51 +140,72 @@ export class LobbyScene extends Phaser.Scene {
     }
 
     async findOrCreateAndJoin(maxPlayers, variation = 'CLASSIC') {
-        this.instructionText.setText("Buscando sala...");
-        
-        let nameSuffix = '';
-        if (variation === 'TEAM') nameSuffix = ' | DUPLAS';
-        if (variation === 'TEAM_AI') nameSuffix = ' | HUM vs IA';
-        if (variation === 'LUCK') nameSuffix = ' | SORTE/AZAR';
-
-        // 1. Try to find an existing WAITING room that is not full
-        const { data: rooms, error } = await supabase
-            .from('ludo_rooms')
-            .select(`*, ludo_players (id)`)
-            .eq('max_players', maxPlayers)
-            .eq('status', 'LIVRE')
-            .order('created_at', { ascending: true });
-
-        let targetRoom = null;
-        
-        if (rooms && rooms.length > 0) {
-            // Find the first room with available slots
-            targetRoom = rooms.find(r => (r.ludo_players?.length || 0) < maxPlayers && r.name.includes(nameSuffix));
-        }
-
-        // 2. If no room found, create a new one
-        if (!targetRoom) {
-            const roomName = `Partida ${maxPlayers} Jogadores${nameSuffix}`;
-            const { data: newRoom, error: createError } = await supabase
-                .from('ludo_rooms')
-                .insert({
-                    name: roomName,
-                    max_players: maxPlayers,
-                    status: 'LIVRE'
-                })
-                .select()
-                .single();
+        try {
+            this.instructionText.setText("Buscando sala...");
             
-            if (createError) {
-                console.error("Erro ao criar sala:", createError);
-                this.instructionText.setText("Erro ao criar sala");
-                return;
-            }
-            targetRoom = newRoom;
-        }
+            let nameSuffix = '';
+            if (variation === 'TEAM') nameSuffix = ' | DUPLAS';
+            if (variation === 'TEAM_AI') nameSuffix = ' | HUM vs IA';
+            if (variation === 'LUCK') nameSuffix = ' | SORTE/AZAR';
 
-        // 3. Join the room
-        await this.joinRoom(targetRoom);
+            console.log(`[Lobby] Searching for ${maxPlayers} jog room (${variation})`);
+
+            // 1. Try to find an existing room
+            const { data: rooms, error } = await supabase
+                .from('ludo_rooms')
+                .select(`id, name, max_players, status`)
+                .eq('max_players', maxPlayers)
+                .eq('status', 'LIVRE')
+                .order('created_at', { ascending: true });
+
+            if (error) throw error;
+
+            let targetRoom = null;
+            if (rooms && rooms.length > 0) {
+                // To avoid the complex join query, let's just pick a room and check players in the next step
+                // or if we have few rooms, we can query each.
+                // For simplicity, let's just check the first 5 rooms name match
+                for (const r of rooms) {
+                    if (r.name.includes(nameSuffix)) {
+                        // Check player count manually to be safe if relations are missing
+                        const { count } = await supabase
+                            .from('ludo_players')
+                            .select('*', { count: 'exact', head: true })
+                            .eq('room_id', r.id);
+                        
+                        if ((count || 0) < maxPlayers) {
+                            targetRoom = r;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 2. If no room found, create a new one
+            if (!targetRoom) {
+                console.log("[Lobby] Creating new room...");
+                const roomName = `Partida ${maxPlayers} Jogadores${nameSuffix}`;
+                const { data: newRoom, error: createError } = await supabase
+                    .from('ludo_rooms')
+                    .insert({
+                        name: roomName,
+                        max_players: maxPlayers,
+                        status: 'LIVRE'
+                    })
+                    .select()
+                    .single();
+                
+                if (createError) throw createError;
+                targetRoom = newRoom;
+            }
+
+            // 3. Join the room
+            await this.joinRoom(targetRoom);
+        } catch (e) {
+            console.error("[Lobby] Error in findOrCreateAndJoin:", e);
+            this.instructionText.setText("Erro na conexão: " + (e.message || "Erro desconhecido"));
+            alert("Não foi possível entrar na sala. Verifique sua conexão ou se o banco de dados está online.");
+        }
     }
 
     async joinRoom(room) {

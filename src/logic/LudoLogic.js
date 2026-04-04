@@ -185,11 +185,7 @@ export class LudoLogic {
             { id: 'FORWARD_5', label: 'SALTO LONGO', desc: 'Avançar 5 casas!' },
             { id: 'BASE', label: 'AZAR EXTREMO', desc: 'Voltar para a base.' },
             { id: 'FORWARD_1', label: 'IMPULSO', desc: 'Vá +1 casa!' },
-            { id: 'FORWARD_6', label: 'TURBO', desc: 'Vá +6 casas!' },
-            { id: 'NEXT_OPP_6', label: 'SORTE COMPARTILHADA', desc: 'O próximo oponente garantirá um 6 no dado!' },
-            // Cartas de Escolha
-            { id: 'SELECT_OPP_MOVE6_OR_START', label: 'CURA REVERSA', desc: 'Escolha um pino adversário para sair do ninho ou andar 6!' },
-            { id: 'SELECT_OPP_ADV4', label: 'DANDO UMA MÃO', desc: 'Escolha um adversário para avançar 4 casas!' }
+            { id: 'FORWARD_6', label: 'TURBO', desc: 'Vá +6 casas!' }
         ];
         return effects[Math.floor(Math.random() * effects.length)];
     }
