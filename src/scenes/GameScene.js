@@ -123,8 +123,13 @@ export class GameScene extends Phaser.Scene {
             
             // SECURITY FALLBACK: Sync with server every 3 seconds in case Realtime fails
             this.syncTimer = this.time.addEvent({
-                delay: 3000,
-                callback: () => this.online.syncWithServer(),
+                delay: 4000,
+                callback: () => {
+                    // S sincroniza se estiver em um estado estvel e no houver animao em curso
+                    if (!this.isVisualAnimating && this.logic.gameState === 'WAITING_FOR_ROLL') {
+                        this.online.syncWithServer();
+                    }
+                },
                 loop: true
             });
         } else {
@@ -198,21 +203,6 @@ export class GameScene extends Phaser.Scene {
         });
     }
 
-    goToNextTurn() {
-        // 1 second delay between turns
-        this.time.delayedCall(1000, () => {
-            this.logic.nextTurn();
-            
-            if (this.mode === 'ONLINE') {
-                this.online.updateGame(this.logic.turn, 0, this.logic.pieces);
-            }
-            
-            this.updateStatusText();
-            this.startTurnTimer();
-            this.isVisualAnimating = false;
-            this.checkAITurn();
-        });
-    }
 
     onOnlineUpdate(state) {
         if (!state) return;
@@ -251,10 +241,10 @@ export class GameScene extends Phaser.Scene {
         // If nothing changed, do nothing
         if (!isDifferentTurn && !isDifferentDice && !isDifferentPieces && !isNewCard) return;
 
-        // If it's our action and we are already animated, ignore unless it's a critical turn shift
-        if (isMyAction && this.logic.gameState === 'SYNCING') {
-             // Exception: if the server says it's definitely the NEXT turn now, we might need to finalize
-             if (isDifferentTurn) {
+        // Se estivermos em um estado sensvel (animando ou escolhendo), ignora o update do servidor
+        // a menos que o turno tenha mudado drasticamente.
+        if (this.isVisualAnimating || this.logic.gameState === 'WAITING_FOR_SELECTION' || this.logic.gameState === 'SYNCING') {
+             if (isDifferentTurn && !isMyAction) {
                  this.finishOnlineSync(state);
              }
              return;
@@ -935,17 +925,25 @@ export class GameScene extends Phaser.Scene {
     handlePieceClick(color, index) {
         if (this.isVisualAnimating) return;
         
+        // Se estiver aguardando seleo de carta, permite clicar em qualquer cor vlida
         if (this.logic.gameState === 'WAITING_FOR_SELECTION') {
             this.executeSelection(color, index);
             return;
         }
 
         const effectiveTurn = this.logic.getEffectiveTurn();
+        
+        // Filtro de turno online/IA
         if (this.mode === 'ONLINE') {
-            if (this.logic.turn !== this.playerColor || effectiveTurn !== color) return;
+            if (this.logic.turn !== this.playerColor) return;
+            // No online, s posso mover minhas prprias peas ou do meu parceiro (se for TEAM)
+            if (effectiveTurn !== color) return;
+        } else {
+            if (this.aiPlayers.includes(this.logic.turn)) return;
+            if (effectiveTurn !== color) return;
         }
-        if (this.aiPlayers.includes(this.logic.turn)) return;
-        if (effectiveTurn !== color || this.logic.gameState !== 'WAITING_FOR_MOVE') return;
+        
+        if (this.logic.gameState !== 'WAITING_FOR_MOVE') return;
         if (!this.logic.canMovePiece(index, effectiveTurn)) return;
 
         this.executeMove(color, index);
@@ -1056,6 +1054,7 @@ export class GameScene extends Phaser.Scene {
         
         if (this.mode === 'ONLINE' && !isRemote) {
              const nextTurn = result.shouldNextTurn ? this.logic.getNextTurn() : this.logic.turn;
+             // S enviamos a atualizao para o servidor se ns fomos o autor da ao
              this.online.updateGame(nextTurn, 0, this.logic.pieces);
         }
 
@@ -1130,8 +1129,8 @@ export class GameScene extends Phaser.Scene {
         cardCont.add([bgOverlay, cardBg, title, desc]);
         this.add.tween({ targets: cardCont, scale: 1, duration: 400, ease: 'Back.easeOut' });
         
-        this.time.delayedCall(2500, () => {
-             bgOverlay.disableInteractive(); // Permite cliques nos pinos durante o encolhimento
+        this.time.delayedCall(1800, () => {
+             bgOverlay.disableInteractive();
              this.add.tween({ targets: cardCont, scale: 0, duration: 300, ease: 'Back.easeIn', onComplete: () => {
                   cardCont.destroy();
                   
