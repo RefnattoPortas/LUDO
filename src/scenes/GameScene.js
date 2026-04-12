@@ -203,9 +203,13 @@ export class GameScene extends Phaser.Scene {
                         this.online.updateGame(this.logic.turn, value, this.logic.pieces);
                     }
                     this.processRoll(value, true);
-                }
             } else if (this.logic.gameState === 'WAITING_FOR_MOVE') {
                 this.handleAIMove();
+            } else if (this.logic.gameState === 'WAITING_FOR_SELECTION') {
+                if (this.pendingSelection) {
+                    const target = this.ai.decideTarget(this.logic.turn, this.pendingSelection.effectId);
+                    this.executeSelection(target.color, target.index);
+                }
             }
         });
     }
@@ -267,7 +271,8 @@ export class GameScene extends Phaser.Scene {
             if (state.pieces._meta.targetColor !== undefined) {
                  // Selection completed remotely
                  const meta = state.pieces._meta;
-                 this.animatePath(meta.targetColor, meta.targetIndex, movedPiece ? movedPiece.oldPos : state.pieces[meta.targetColor][meta.targetIndex], state.pieces[meta.targetColor][meta.targetIndex], () => {
+                 const preciseOldPos = this.logic.pieces[meta.targetColor][meta.targetIndex];
+                 this.animatePath(meta.targetColor, meta.targetIndex, preciseOldPos, state.pieces[meta.targetColor][meta.targetIndex], () => {
                       this.finishOnlineSync(state);
                  });
                  return;
@@ -1078,6 +1083,7 @@ export class GameScene extends Phaser.Scene {
         this.logic.diceRoll = 0;
 
         if (result.shouldNextTurn) {
+            const currentTurn = this.logic.turn;
             // Keep the game LOCKED (SYNCING) during the transition delay
             this.logic.gameState = 'SYNCING';
             this.isVisualAnimating = true;
