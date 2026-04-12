@@ -27,7 +27,7 @@ export class GameScene extends Phaser.Scene {
             this.activePlayers = data?.activePlayers;
             this.aiPlayers = [];
         }
-        this.turnDuration = 7000; // 7 seconds
+        this.turnDuration = 15000; // 15 seconds
         
         // Safety fallback if data is missing or corrupted
         if (!Array.isArray(this.activePlayers) || (this.activePlayers && this.activePlayers.length === 0)) {
@@ -181,8 +181,15 @@ export class GameScene extends Phaser.Scene {
 
     handleTimeout() {
         // Only trigger timeout if it's a human turn (Local or my turn Online)
-        if (this.mode === 'ONLINE' && this.logic.turn !== this.playerColor) return;
-        if (this.aiPlayers.includes(this.logic.turn)) return;
+        if (this.mode === 'ONLINE' && this.logic.turn !== this.playerColor) {
+            // Master can only force timeout for AI, never for other humans
+            if (this.isMaster() && this.aiPlayers.includes(this.logic.turn)) {
+                // proceed
+            } else {
+                return;
+            }
+        }
+        if (this.aiPlayers.includes(this.logic.turn) && this.mode !== 'ONLINE') return;
 
         this.showTemporaryMessage(this.logic.turn, 'Tempo Esgotado!\nIA assumindo...');
         this.clearHighlights();
@@ -753,7 +760,14 @@ export class GameScene extends Phaser.Scene {
                 return;
             }
 
-            if (forceAI || this.aiPlayers.includes(this.logic.turn)) {
+            // AI/Force Auto-move
+            const isAI = this.aiPlayers.includes(this.logic.turn);
+            if (forceAI || isAI) {
+                // No modo online, APENAS o Master dispara o movimento da IA
+                if (this.mode === 'ONLINE' && !this.isMaster()) {
+                    console.log("[Online] Sou cliente, aguardando movimento da IA vindo do Master...");
+                    return;
+                }
                 this.time.delayedCall(600, () => this.handleAIMove());
             } else {
                 this.releaseVisualLock(); // Release for human to pick piece
@@ -1068,12 +1082,17 @@ export class GameScene extends Phaser.Scene {
             this.logic.gameState = 'SYNCING';
             this.isVisualAnimating = true;
             this.time.delayedCall(800, () => {
-                 this.logic.nextTurn(); // This will set gameState to WAITING_FOR_ROLL internally
-                 this.resetDice();
-                 this.updateStatusText();
-                 this.startTurnTimer();
-                 this.releaseVisualLock();
-                 this.checkAITurn();
+                 // No modo online, s avanamos localmente se o turno ainda no mudou via rede
+                 if (this.mode !== 'ONLINE' || this.logic.turn === currentTurn) {
+                     this.logic.nextTurn();
+                     this.resetDice();
+                     this.updateStatusText();
+                     this.startTurnTimer();
+                     this.releaseVisualLock();
+                     this.checkAITurn();
+                 } else {
+                     this.releaseVisualLock();
+                 }
             });
         } else {
             // It's an extra turn for the same player, we can unlock now
