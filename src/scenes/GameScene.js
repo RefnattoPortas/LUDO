@@ -1128,50 +1128,104 @@ export class GameScene extends Phaser.Scene {
             this.online.updateGame(this.logic.turn, 0, piecesWithMeta);
         }
 
+        const isSelection = cardData.id.startsWith('SELECT_');
+        const isBadLuck = cardData.id === 'BASE' || cardData.id.startsWith('BACK_');
+        
+        // Colors for different themes
+        let themeColor = 0x2196F3; // Default Blue
+        if (isSelection) themeColor = 0xFFD700; // Gold for choice
+        if (isBadLuck) themeColor = 0xFF3333; // Red for bad luck
+        if (cardData.id === 'BACK_6') themeColor = 0x444444; // Dark for Pit
+
         const cardCont = this.add.container(cx, cy).setDepth(2000).setScale(0);
         
-        const bgOverlay = this.add.rectangle(0, 0, 2000, 2000, 0x000000, 0.6).setInteractive();
+        // Block interaction
+        const bgOverlay = this.add.rectangle(0, 0, 4000, 4000, 0x000000, 0.7).setInteractive();
+        
+        // Card Body with Glassmorphism effect
         const cardBg = this.add.graphics();
-        cardBg.fillStyle(0xffffff, 1);
+        
+        // Shadow
+        cardBg.fillStyle(0x000000, 0.4);
+        cardBg.fillRoundedRect(-145, -195, 304, 404, 22);
+
+        // Main Surface
+        cardBg.fillStyle(0x1a1a2e, 0.95);
         cardBg.fillRoundedRect(-150, -200, 300, 400, 20);
-        cardBg.lineStyle(6, 0xffd700, 1);
+        
+        // Animated Border
+        cardBg.lineStyle(4, themeColor, 0.8);
         cardBg.strokeRoundedRect(-150, -200, 300, 400, 20);
         
-        const title = this.add.text(0, -150, cardData.label, {
-            fontSize: '24px', fontFamily: 'Arial Black', fill: '#000000'
+        // Upper accent
+        cardBg.fillStyle(themeColor, 0.2);
+        cardBg.fillRoundedRect(-150, -200, 300, 80, { tl: 20, tr: 20, bl: 0, br: 0 });
+
+        const title = this.add.text(0, -160, cardData.label, {
+            fontSize: '24px', fontFamily: 'Arial Black', fill: '#ffffff',
+            stroke: '#000', strokeThickness: 4
         }).setOrigin(0.5);
         
-        const desc = this.add.text(0, 0, cardData.desc, {
-            fontSize: '32px', fontFamily: 'Arial Black', fill: '#ff3333', align: 'center', wordWrap: { width: 260 }
+        // Emoji/Icon Placeholder
+        let iconEmoji = "🎲";
+        if (cardData.id === 'SELECT_OPP_BASE') iconEmoji = "🔥";
+        if (cardData.id === 'BACK_6') iconEmoji = "🕳️";
+        if (cardData.id === 'BASE') iconEmoji = "☠️";
+        if (cardData.id.startsWith('FORWARD_')) iconEmoji = "🏃";
+        if (isSelection && cardData.id !== 'SELECT_OPP_BASE') iconEmoji = "✨";
+
+        const iconText = this.add.text(0, -60, iconEmoji, { fontSize: '80px' }).setOrigin(0.5);
+
+        const desc = this.add.text(0, 60, cardData.desc, {
+            fontSize: '24px', fontFamily: 'Arial', fill: '#ffffff', 
+            align: 'center', wordWrap: { width: 250 }, fontStyle: 'bold'
+        }).setOrigin(0.5);
+
+        const tapMsg = this.add.text(0, 160, 'AGUARDE...', {
+            fontSize: '14px', fontFamily: 'Arial', fill: themeColor, fontStyle: 'bold'
         }).setOrigin(0.5);
         
-        cardCont.add([bgOverlay, cardBg, title, desc]);
-        this.add.tween({ targets: cardCont, scale: 1, duration: 400, ease: 'Back.easeOut' });
+        cardCont.add([bgOverlay, cardBg, title, iconText, desc, tapMsg]);
         
-        this.time.delayedCall(1800, () => {
+        // Entrance Animation
+        this.add.tween({ 
+            targets: cardCont, 
+            scale: 1, 
+            duration: 600, 
+            ease: 'Back.easeOut' 
+        });
+
+        // Floating Animation
+        this.add.tween({
+            targets: [cardBg, title, iconText, desc],
+            y: '-=10',
+            duration: 1500,
+            yoyo: true,
+            repeat: -1,
+            ease: 'Sine.easeInOut'
+        });
+        
+        this.time.delayedCall(2200, () => {
              bgOverlay.disableInteractive();
-             this.add.tween({ targets: cardCont, scale: 0, duration: 300, ease: 'Back.easeIn', onComplete: () => {
+             this.add.tween({ targets: cardCont, scale: 0, alpha: 0, duration: 400, ease: 'Back.easeIn', onComplete: () => {
                   cardCont.destroy();
                   
                   const isSelectionCard = cardData.id.startsWith('SELECT_');
                    
                    if (isSelectionCard) {
                        if (isRemote) {
-                           // Wait for remote selection update
                            this.logic.gameState = 'SYNCING';
                            this.showTemporaryMessage(color, 'Aguardando seleção...');
                        } else if (this.aiPlayers.includes(this.logic.turn)) {
-                           // AI selects target
                            const target = this.ai.decideTarget(this.logic.turn, cardData.id);
                            this.pendingSelection = { effectId: cardData.id, actorColor: color };
                            this.executeSelection(target.color, target.index);
                        } else {
-                           // Human selects target
                            this.logic.gameState = 'WAITING_FOR_SELECTION';
-                           this.releaseVisualLock(); // RELEASE LOCK FOR SELECTION
+                           this.releaseVisualLock();
                            this.pendingSelection = { effectId: cardData.id, actorColor: color };
                            this.highlightSelectionTargets(cardData.id, color);
-                           this.showTemporaryMessage(color, 'Selecione um pino alvo!');
+                           this.showTemporaryMessage(color, 'Selecione um oponente!');
                        }
                        return;
                    }

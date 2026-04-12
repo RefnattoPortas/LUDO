@@ -179,15 +179,40 @@ export class LudoLogic {
     }
 
     drawChanceCard() {
-        const effects = [
-            { id: 'FORWARD_3', label: 'AVANÇO RÁPIDO', desc: 'Vá +3 casas!' },
-            { id: 'BACK_4', label: 'VENTO FORTE', desc: 'Volte 4 casas!' },
-            { id: 'FORWARD_5', label: 'SALTO LONGO', desc: 'Avançar 5 casas!' },
-            { id: 'BASE', label: 'AZAR EXTREMO', desc: 'Voltar para a base.' },
-            { id: 'FORWARD_1', label: 'IMPULSO', desc: 'Vá +1 casa!' },
-            { id: 'FORWARD_6', label: 'TURBO', desc: 'Vá +6 casas!' }
+        // Selection Cards (High Power - 8.33% each ≈ 25% total)
+        const selectionCards = [
+            { id: 'SELECT_OPP_BASE', label: 'BOLA DE FOGO', desc: 'Mande um oponente para a base!', type: 'selection' },
+            { id: 'SELECT_OPP_ADV4', label: 'CAMINHO ABERTO', desc: 'Escolha um oponente para avançar 4 casas.', type: 'selection' },
+            { id: 'SELECT_MY_START_OR_6', label: 'RESGATE TURBO', desc: 'Tire um pino da base ou avance 6 casas!', type: 'selection' }
         ];
-        return effects[Math.floor(Math.random() * effects.length)];
+
+        // Extreme Bad Luck (10%)
+        const extremeBadLuck = [
+            { id: 'BASE', label: 'AZAR EXTREMO', desc: 'Volte para a base imediatamente!', type: 'common' }
+        ];
+
+        // Common Cards (10.83% each ≈ 65% total)
+        const commonCards = [
+            { id: 'FORWARD_3', label: 'AVANÇO RÁPIDO', desc: 'Vá +3 casas!', type: 'common' },
+            { id: 'FORWARD_5', label: 'SALTO LONGO', desc: 'Avançar 5 casas!', type: 'common' },
+            { id: 'FORWARD_1', label: 'IMPULSO', desc: 'Vá +1 casa!', type: 'common' },
+            { id: 'BACK_4', label: 'VENTO FORTE', desc: 'Volte 4 casas!', type: 'common' },
+            { id: 'BACK_6', label: 'BURACO FUNDO', desc: 'Caia em um buraco: volte 6 casas!', type: 'common' },
+            { id: 'BACK_2', label: 'TROPEÇO', desc: 'Ops! Volte 2 casas.', type: 'common' }
+        ];
+
+        const rand = Math.random() * 100;
+
+        if (rand < 25) {
+            // Pick from selection
+            return selectionCards[Math.floor(Math.random() * selectionCards.length)];
+        } else if (rand < 35) {
+            // Pick extreme bad luck (25 + 10 = 35)
+            return extremeBadLuck[0];
+        } else {
+            // Pick common (the rest 65%)
+            return commonCards[Math.floor(Math.random() * commonCards.length)];
+        }
     }
 
     // New helper to apply effects to specific targets (for selection cards)
@@ -236,9 +261,10 @@ export class LudoLogic {
 
         if (effectId === 'FORWARD_3') { pos = Math.min(pos + 3, 57); needsCapture = true; }
         if (effectId === 'FORWARD_5') { pos = Math.min(pos + 5, 57); needsCapture = true; }
-        if (effectId === 'FORWARD_6') { pos = Math.min(pos + 6, 57); needsCapture = true; }
         if (effectId === 'FORWARD_1') { pos = Math.min(pos + 1, 57); needsCapture = true; }
         if (effectId === 'BACK_4') { pos = Math.max(pos - 4, 1); needsCapture = true; }
+        if (effectId === 'BACK_6') { pos = Math.max(pos - 6, 1); needsCapture = true; }
+        if (effectId === 'BACK_2') { pos = Math.max(pos - 2, 1); needsCapture = true; }
         if (effectId === 'BASE') { pos = 0; needsCapture = false; }
         
         if (effectId === 'NEXT_OPP_6') {
