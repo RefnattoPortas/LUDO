@@ -203,6 +203,7 @@ export class GameScene extends Phaser.Scene {
                         this.online.updateGame(this.logic.turn, value, this.logic.pieces);
                     }
                     this.processRoll(value, true);
+                }
             } else if (this.logic.gameState === 'WAITING_FOR_MOVE') {
                 this.handleAIMove();
             } else if (this.logic.gameState === 'WAITING_FOR_SELECTION') {
