@@ -537,10 +537,44 @@ export class LobbyScene extends Phaser.Scene {
                     this.startTimer.remove();
                     this.startTimer = null;
                 }
-                this.startTimer = this.time.delayedCall(1000, () => {
+                this.startTimer = this.time.delayedCall(1000, async () => {
                     this.startTimer = null;
                     if (!this.isSceneActive() || !this.joinedRoom || this.joinedRoom.id !== roomId) return;
-                    this.startGame(orderedColors, variation);
+
+                    // Revalidate right before starting: someone may have left
+                    // during the countdown, and starting with stale colors
+                    // would leave the two clients with different player sets.
+                    const freshPlayers = await this.getFreshPlayers(roomId);
+                    if (!this.isSceneActive() || !this.joinedRoom || this.joinedRoom.id !== roomId) return;
+                    const freshColors = freshPlayers
+                        ? ALL_COLORS.filter(c => freshPlayers.some(p => p.color === c))
+                        : null;
+                    const ready = !!freshColors
+                        && freshColors.length >= max
+                        && freshColors.length === max
+                        && freshColors.includes(myColor)
+                        && freshColors.join(',') === orderedColors.join(',');
+
+                    if (!ready) {
+                        this.isStarting = false;
+                        if (this.waitingTitle) this.waitingTitle.setText('PROCURANDO JOGADORES');
+                        if (this.waitingStatus) this.waitingStatus.setText('Aguardando oponentes...');
+                        try {
+                            await supabase
+                                .from('ludo_rooms')
+                                .update({ status: 'LIVRE' })
+                                .eq('id', roomId)
+                                .eq('status', 'EM JOGO');
+                        } catch (e) {
+                            // non-fatal; lobby polling will retry
+                        }
+                        if (this.isSceneActive() && this.joinedRoom && this.joinedRoom.id === roomId) {
+                            this.onPlayerUpdate();
+                        }
+                        return;
+                    }
+
+                    this.startGame(freshColors, variation);
                 });
             }
         } finally {

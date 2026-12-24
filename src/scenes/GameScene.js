@@ -10,7 +10,7 @@ const DESIGN_W = 640;
 const DESIGN_H = 820;
 
 const MODERN_COLORS = {
-    RED:    { base: 0xe5484d, light: 0xff9aa0, dark: 0x7f1d1d, glow: 0xff6b6b },
+    RED:    { base: 0xb91c1c, light: 0xf27a7a, dark: 0x5c0f12, glow: 0xff5a5a },
     BLUE:   { base: 0x2f80ed, light: 0x8ec5ff, dark: 0x123a73, glow: 0x4da3ff },
     YELLOW: { base: 0xf2b705, light: 0xffe27a, dark: 0x7a5200, glow: 0xffd43b },
     GREEN:  { base: 0x2fa84f, light: 0x8ce89c, dark: 0x14532d, glow: 0x51cf66 }
@@ -26,8 +26,9 @@ const BOARD_THEME = {
     safeBorder: 0x94a3b8
 };
 
-// Multiplier applied to piece movement durations (1.25 = 25% slower, halfway between original and 50% slower).
-const PIECE_MOVE_SLOWDOWN = 1.25;
+// Multiplier applied to piece movement durations (1.65 = 65% slower than the
+// raw timings: noticeable hops between squares without feeling sluggish).
+const PIECE_MOVE_SLOWDOWN = 1.65;
 
 export class GameScene extends Phaser.Scene {
     constructor() {
@@ -73,6 +74,11 @@ export class GameScene extends Phaser.Scene {
         this._lastSeenCardId = null;
         this.actionEpoch = 0;
         this.cardModal = null;
+        this.committedActionId = 0;
+        this.pendingActionId = null;
+        this.pendingFinalize = null;
+        this.onlineBaseUpdatedAt = null;
+        this.needsAuthoritativeResync = false;
     }
 
     preload() {
@@ -235,7 +241,7 @@ export class GameScene extends Phaser.Scene {
         if (this.gameOver) return;
 
         this.timeLeft = 7;
-        const turnColor = this.logic.turn;
+        const turnColor = this.logic.getEffectiveTurn();
         const isAI = this.aiPlayers.includes(turnColor);
         const isMyAction = !isAI && (this.mode !== 'ONLINE' || turnColor === this.playerColor);
 
@@ -291,6 +297,7 @@ export class GameScene extends Phaser.Scene {
         if (!this.isInitialized()) return;
         if (this.mode === 'ONLINE' && this.logic.turn !== this.playerColor) return;
         const effectiveTurn = this.logic.getEffectiveTurn();
+        if (this.mode === 'ONLINE' && effectiveTurn !== this.playerColor) return;
         if (this.aiPlayers.includes(effectiveTurn)) return; // AI is automatic
 
         if (this.logic.gameState === 'WAITING_FOR_ROLL') {
@@ -300,8 +307,9 @@ export class GameScene extends Phaser.Scene {
             this.showToast('Tempo esgotado! Jogada automática', 1000);
             this.performAIMove();
         } else if (this.logic.gameState === 'WAITING_FOR_SELECTION') {
-            this.showToast('Tempo esgotado! Escolha automática', 1000);
             const p = this.logic.pendingSelection;
+            if (this.mode === 'ONLINE' && (!p || p.actorColor !== this.playerColor)) return;
+            this.showToast('Tempo esgotado! Escolha automática', 1000);
             if (p) {
                 const target = this.ai.decideTarget(p.actorColor, p.effectId);
                 if (target) this.performSelection(p.actorColor, target.color, target.index);
@@ -313,10 +321,9 @@ export class GameScene extends Phaser.Scene {
     updateInteractionState() {
         if (!this.diceUI) return;
         const state = this.logic.gameState;
-        const turnColor = this.logic.turn;
-        const effectiveTurn = this.logic.getEffectiveTurn();
+        const turnColor = this.logic.getEffectiveTurn();
         const isMyTurn = this.mode !== 'ONLINE' || turnColor === this.playerColor;
-        const canRoll = this.isInitialized() && !this.isBusy && !this.gameOver && state === 'WAITING_FOR_ROLL' && isMyTurn && !this.aiPlayers.includes(effectiveTurn);
+        const canRoll = this.isInitialized() && !this.isBusy && !this.gameOver && state === 'WAITING_FOR_ROLL' && isMyTurn && !this.aiPlayers.includes(turnColor);
 
         PLAYER_COLORS.forEach(color => {
             const ui = this.diceUI[color];
@@ -353,9 +360,17 @@ export class GameScene extends Phaser.Scene {
             pieces[color] = arr.slice(0, 4).map(v => Number(v) || 0);
         });
         const diceRoll = Number(row?.last_dice_roll) || 0;
+        const action = sync.action && typeof sync.action === 'object' ? sync.action : { type: 'SYNC' };
+        const actionIdValue = sync.actionId ?? action.actionId;
+        const actionId = actionIdValue !== null && actionIdValue !== undefined && Number.isFinite(Number(actionIdValue))
+            ? Number(actionIdValue)
+            : null;
 
         return {
             rev: Number.isFinite(Number(sync.rev)) ? Number(sync.rev) : 0,
+            actionId,
+            action,
+            updatedAt: row?.updated_at || null,
             turn: row?.current_turn || 'RED',
             diceRoll,
             gameState: st.gameState || (diceRoll === 0 ? 'WAITING_FOR_ROLL' : 'WAITING_FOR_MOVE'),
@@ -364,12 +379,21 @@ export class GameScene extends Phaser.Scene {
             forcedRolls: st.forcedRolls || {},
             lastChanceCardId: st.lastChanceCardId ?? null,
             pendingSelection: st.pendingSelection || null,
+            activePlayers: Array.isArray(st.activePlayers) ? st.activePlayers : null,
+            gameVariation: st.gameVariation || null,
+            humanPlayers: Array.isArray(st.humanPlayers) ? st.humanPlayers : null,
             pieces
         };
     }
 
     applySnapshot(snap) {
         this.logic.importState(snap);
+        this.activePlayers = [...this.logic.activePlayers];
+        this.logicVariation = this.logic.gameVariation;
+        if (Array.isArray(snap.humanPlayers) && snap.humanPlayers.length > 0) {
+            this.humanPlayers = [...snap.humanPlayers];
+        }
+        if (snap.updatedAt) this.onlineBaseUpdatedAt = snap.updatedAt;
         this.pendingSelection = this.logic.pendingSelection;
     }
 
@@ -377,7 +401,11 @@ export class GameScene extends Phaser.Scene {
         if (this.mode !== 'ONLINE' || !this.online) return;
         if (this.onlineRev < 0) this.onlineRev = 0;
         this.onlineRev++;
+        const actionId = ++this.committedActionId;
+        this.pendingActionId = actionId;
+        const actionWithId = { ...action, actionId };
         const st = this.logic.exportState();
+        const expectedUpdatedAt = this.onlineBaseUpdatedAt;
         const payload = {
             current_turn: st.turn,
             last_dice_roll: st.diceRoll,
@@ -388,7 +416,11 @@ export class GameScene extends Phaser.Scene {
                 GREEN: [...st.pieces.GREEN],
                 _sync: {
                     rev: this.onlineRev,
+                    actionId,
                     state: {
+                        activePlayers: st.activePlayers,
+                        gameVariation: st.gameVariation,
+                        humanPlayers: Array.isArray(this.humanPlayers) ? [...this.humanPlayers] : [],
                         gameState: st.gameState,
                         consecutiveSixes: st.consecutiveSixes,
                         missedSixes: st.missedSixes,
@@ -396,19 +428,69 @@ export class GameScene extends Phaser.Scene {
                         lastChanceCardId: st.lastChanceCardId,
                         pendingSelection: st.pendingSelection
                     },
-                    action
+                    action: actionWithId
                 }
             }
         };
-        this.online.pushState(payload).catch(err => {
-            console.error('[Online] pushState failed:', err);
+        this.online.pushState(payload, { expectedUpdatedAt }).then(result => {
+            if (this.mode !== 'ONLINE' || !this.online) return;
+            if (result && result.ok && result.row) {
+                const snap = this.rowToSnapshot(result.row);
+                if (snap.updatedAt) this.onlineBaseUpdatedAt = snap.updatedAt;
+                if (snap.rev > this.onlineRev) this.onlineRev = snap.rev;
+                if (this.pendingActionId === actionId) {
+                    this.pendingActionId = null;
+                    this.resumePendingFinalize();
+                }
+            } else if (result && result.conflict) {
+                if (this.pendingActionId === actionId) this.pendingActionId = null;
+                this.pendingFinalize = null;
+                if (result.row) {
+                    this.forceFullResync(this.rowToSnapshot(result.row));
+                } else {
+                    this.needsAuthoritativeResync = true;
+                    this.online.syncWithServer().catch(() => {});
+                }
+            } else {
+                console.error('[Online] pushState failed:', result && result.error);
+                if (this.pendingActionId === actionId) {
+                    this.pendingActionId = null;
+                    this.pendingFinalize = null;
+                    this.needsAuthoritativeResync = true;
+                    this.showToast('Falha ao sincronizar. Restaurando estado do servidor...', 2200);
+                    this.online.syncWithServer().catch(() => {});
+                }
+            }
+        }).catch(err => {
+            console.error('[Online] pushState rejection:', err);
         });
+    }
+
+    resumePendingFinalize() {
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
+        const cb = this.pendingFinalize;
+        this.pendingFinalize = null;
+        if (cb) cb();
+    }
+
+    /**
+     * Runs a local continuation immediately in offline modes, or only after the
+     * previous online write has been confirmed by the server. This prevents a
+     * chained action (e.g. landing on a chance square) from building on an
+     * unconfirmed revision.
+     */
+    runWhenSynced(fn) {
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) {
+            this.pendingFinalize = fn;
+            return;
+        }
+        fn();
     }
 
     pollServer() {
         if (!this.online || this.online.closed) return;
-        if (this.isBusy || this.actionQueue.length > 0) return;
-        this.online.syncWithServer();
+        if (this.pendingActionId == null && (this.isBusy || this.actionQueue.length > 0)) return;
+        this.online.syncWithServer().catch(() => {});
     }
 
     onOnlineUpdate(row) {
@@ -426,6 +508,30 @@ export class GameScene extends Phaser.Scene {
             return;
         }
 
+        if (this.needsAuthoritativeResync) {
+            this.needsAuthoritativeResync = false;
+            this.forceFullResync(snap);
+            return;
+        }
+
+        if (this.pendingActionId != null) {
+            if (snap.actionId != null && snap.actionId === this.pendingActionId) {
+                // Own action confirmed by the server (realtime echo).
+                if (snap.rev >= this.onlineRev) this.onlineRev = snap.rev;
+                if (snap.updatedAt) this.onlineBaseUpdatedAt = snap.updatedAt;
+                this.pendingActionId = null;
+                this.resumePendingFinalize();
+                return;
+            }
+            if (snap.rev < this.onlineRev) return;
+            // Server revision caught up with (or passed) our optimistic one
+            // without containing our action: someone else won the race.
+            this.pendingActionId = null;
+            this.pendingFinalize = null;
+            this.forceFullResync(snap);
+            return;
+        }
+
         if (snap.rev <= this.onlineRev) return;
 
         if (snap.rev !== this.onlineRev + 1) {
@@ -435,7 +541,8 @@ export class GameScene extends Phaser.Scene {
         }
 
         this.onlineRev = snap.rev;
-        const action = (row.pieces._sync && row.pieces._sync.action) || { type: 'SYNC' };
+        if (snap.updatedAt) this.onlineBaseUpdatedAt = snap.updatedAt;
+        const action = snap.action || { type: 'SYNC' };
 
         if (this.isBusy || this.actionQueue.length > 0) {
             this.actionQueue.push({ snap, action });
@@ -446,6 +553,9 @@ export class GameScene extends Phaser.Scene {
 
     onOnlineConflict(row) {
         if (!row || !row.pieces) return;
+        this.pendingActionId = null;
+        this.pendingFinalize = null;
+        this.needsAuthoritativeResync = false;
         this.forceFullResync(this.rowToSnapshot(row));
     }
 
@@ -465,6 +575,9 @@ export class GameScene extends Phaser.Scene {
     forceFullResync(snap) {
         this.actionEpoch++;
         this.actionQueue = [];
+        this.pendingActionId = null;
+        this.pendingFinalize = null;
+        this.needsAuthoritativeResync = false;
         if (this.aiTimer) { this.aiTimer.remove(); this.aiTimer = null; }
         this.closeActiveCardModal();
         this.onlineRev = snap.rev;
@@ -571,6 +684,11 @@ export class GameScene extends Phaser.Scene {
             this.setBusy(false);
             return;
         }
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) {
+            // Do not open the next turn locally until the server confirms our write.
+            this.pendingFinalize = () => this.finishBusy();
+            return;
+        }
         if (this.actionQueue.length > 0) {
             const next = this.actionQueue.shift();
             this.playRemoteAction(next.snap, next.action);
@@ -581,6 +699,10 @@ export class GameScene extends Phaser.Scene {
     }
 
     releaseAfterRoll() {
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) {
+            this.pendingFinalize = () => this.releaseAfterRoll();
+            return;
+        }
         if (this.actionQueue.length > 0) {
             const next = this.actionQueue.shift();
             this.playRemoteAction(next.snap, next.action);
@@ -682,6 +804,9 @@ export class GameScene extends Phaser.Scene {
         if (this.syncTimer) { this.syncTimer.remove(); this.syncTimer = null; }
         if (this.aiTimer) { this.aiTimer.remove(); this.aiTimer = null; }
         this.actionQueue = [];
+        this.pendingActionId = null;
+        this.pendingFinalize = null;
+        this.needsAuthoritativeResync = false;
         if (this.toastText) { this.toastText.destroy(); this.toastText = null; }
         if (this.online) {
             const o = this.online;
@@ -1143,9 +1268,11 @@ export class GameScene extends Phaser.Scene {
     }
 
     handleRoll(clickedColor = null) {
+        // Do not allow the roll if another action is still awaiting server confirmation.
         if (this.isBusy || this.gameOver || !this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
         if (this.logic.gameState !== 'WAITING_FOR_ROLL') return;
-        const turnColor = this.logic.turn;
+        const turnColor = this.logic.getEffectiveTurn();
         if (clickedColor && clickedColor !== turnColor) return;
 
         if (this.aiPlayers.includes(turnColor)) {
@@ -1158,6 +1285,7 @@ export class GameScene extends Phaser.Scene {
 
     performRoll() {
         if (this.isBusy || this.gameOver || !this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
         if (this.logic.gameState !== 'WAITING_FOR_ROLL') return;
 
         const epoch = this.actionEpoch;
@@ -1166,7 +1294,7 @@ export class GameScene extends Phaser.Scene {
         this.clearHighlights();
         this.updateInteractionState();
 
-        const rollColor = this.logic.turn;
+        const rollColor = this.logic.getEffectiveTurn();
         const value = this.logic.rollDice();
         if (value === null) {
             this.setBusy(false);
@@ -1329,6 +1457,20 @@ export class GameScene extends Phaser.Scene {
                 // Modern glossy pawn
                 const body = this.add.graphics();
 
+                // 2px black silhouette outline behind the whole pawn. Each part
+                // below is drawn 2px smaller per side so only the black border
+                // remains visible around the outer edge.
+                body.fillStyle(0x000000, 1);
+                body.fillEllipse(0, 7, 27, 15);
+                body.beginPath();
+                body.moveTo(-10.8, 7.5);
+                body.lineTo(-5.4, -11.2);
+                body.lineTo(5.4, -11.2);
+                body.lineTo(10.8, 7.5);
+                body.closePath();
+                body.fillPath();
+                body.fillCircle(0, -13.5, 10.8);
+
                 // Base (dark rim + colored top + gloss)
                 body.fillStyle(theme.dark, 1);
                 body.fillEllipse(0, 7, 23, 11);
@@ -1403,8 +1545,8 @@ export class GameScene extends Phaser.Scene {
     }
 
     highlightPossibleMoves() {
-        if (!this.isInitialized() || this.aiPlayers.includes(this.logic.turn)) return;
         const effectiveTurn = this.logic.getEffectiveTurn();
+        if (!this.isInitialized() || this.aiPlayers.includes(effectiveTurn)) return;
         this.logic.pieces[effectiveTurn].forEach((pos, i) => {
             if (this.logic.canMovePiece(i, effectiveTurn)) {
                 const container = this.pieceSprites[effectiveTurn][i];
@@ -1442,6 +1584,7 @@ export class GameScene extends Phaser.Scene {
 
     handlePieceClick(color, index) {
         if (this.isBusy || this.gameOver || !this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
 
         if (this.logic.gameState === 'WAITING_FOR_SELECTION') {
             const p = this.logic.pendingSelection;
@@ -1471,6 +1614,8 @@ export class GameScene extends Phaser.Scene {
 
     performMove(color, index) {
         if (this.isBusy || this.gameOver || !this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
+        if (this.mode === 'ONLINE' && color !== this.logic.getEffectiveTurn()) return;
         const epoch = this.actionEpoch;
         this.stopTurnTimer();
         this.setBusy(true);
@@ -1515,8 +1660,11 @@ export class GameScene extends Phaser.Scene {
             if (epoch !== this.actionEpoch) return;
             const afterCaptures = () => {
                 if (epoch !== this.actionEpoch) return;
-                if (isChance) this.drawAndApplyCard(color, index, newPos, extraTurn);
-                else this.finishBusy();
+                this.runWhenSynced(() => {
+                    if (epoch !== this.actionEpoch) return;
+                    if (isChance) this.drawAndApplyCard(color, index, newPos, extraTurn);
+                    else this.finishBusy();
+                });
             };
             if (captured.length > 0) this.animateCaptures(captured, afterCaptures);
             else afterCaptures();
@@ -1542,12 +1690,15 @@ export class GameScene extends Phaser.Scene {
             this.updateStatusText();
             this.playCardModal(card, () => {
                 if (epoch !== this.actionEpoch) return;
-                const targets = this.logic.getValidSelectionTargets(color, card.id);
-                if (targets.length === 0) {
-                    this.performSelectionNoTarget();
-                    return;
-                }
-                this.finishBusy();
+                this.runWhenSynced(() => {
+                    if (epoch !== this.actionEpoch) return;
+                    const targets = this.logic.getValidSelectionTargets(color, card.id);
+                    if (targets.length === 0) {
+                        this.performSelectionNoTarget();
+                        return;
+                    }
+                    this.finishBusy();
+                });
             });
             return;
         }
@@ -1701,8 +1852,13 @@ export class GameScene extends Phaser.Scene {
 
     performSelection(actorColor, targetColor, targetIndex) {
         if (!this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
         const p = this.logic.pendingSelection;
         if (!p || p.actorColor !== actorColor) return;
+        if (this.mode === 'ONLINE' && actorColor !== this.playerColor
+            && !(this.aiPlayers.includes(actorColor) && this.isMaster())) return;
+        if (this.mode !== 'ONLINE' && this.aiPlayers.includes(actorColor)
+            && actorColor !== this.logic.turn) return;
         if (!this.logic.isValidSelectionTarget(actorColor, p.effectId, targetColor, targetIndex)) return;
 
         const epoch = this.actionEpoch;
@@ -1764,8 +1920,11 @@ export class GameScene extends Phaser.Scene {
 
     performSelectionNoTarget() {
         if (!this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
         const p = this.logic.pendingSelection;
         if (!p) return;
+        if (this.mode === 'ONLINE' && p.actorColor !== this.playerColor
+            && !(this.aiPlayers.includes(p.actorColor) && this.isMaster())) return;
         const epoch = this.actionEpoch;
         this.stopTurnTimer();
         this.setBusy(true);
@@ -2233,11 +2392,12 @@ export class GameScene extends Phaser.Scene {
 
     performAIMove() {
         if (this.isBusy || this.gameOver || !this.isInitialized()) return;
+        if (this.mode === 'ONLINE' && this.pendingActionId != null) return;
         if (this.logic.gameState !== 'WAITING_FOR_MOVE') return;
 
         const epoch = this.actionEpoch;
         const effectiveTurn = this.logic.getEffectiveTurn();
-        const pieceIndex = this.ai.decideMove(this.logic.turn, this.logic.diceRoll);
+        const pieceIndex = this.ai.decideMove(effectiveTurn, this.logic.diceRoll);
         if (pieceIndex !== null && pieceIndex !== undefined) {
             this.performMove(effectiveTurn, pieceIndex);
             return;

@@ -1,6 +1,7 @@
 import { supabase } from '../supabase';
 
 const PLAYER_COLORS = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
+const MAX_WRITE_ATTEMPTS = 3;
 
 function makeInitialPieces() {
     return {
@@ -10,7 +11,10 @@ function makeInitialPieces() {
         GREEN: [0, 0, 0, 0],
         _sync: {
             rev: 0,
+            actionId: null,
             state: {
+                activePlayers: [...PLAYER_COLORS],
+                gameVariation: 'CLASSIC',
                 gameState: 'WAITING_FOR_ROLL',
                 consecutiveSixes: 0,
                 missedSixes: { RED: 0, BLUE: 0, YELLOW: 0, GREEN: 0 },
@@ -21,6 +25,19 @@ function makeInitialPieces() {
             action: { type: 'INIT' }
         }
     };
+}
+
+function sleep(ms) {
+    return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function isTransientError(error) {
+    if (!error) return false;
+    const status = Number(error.status || error.statusCode || 0);
+    if (status >= 400 && status < 500 && status !== 429) return false;
+    if (status >= 500 || status === 429 || status === 0) return true;
+    const text = `${error.message || ''} ${error.code || ''} ${error.name || ''}`.toLowerCase();
+    return /fetch|network|timeout|timed out|abort|econn|socket|temporar|load failed|offline/.test(text);
 }
 
 export class LudoOnline {
@@ -76,9 +93,10 @@ export class LudoOnline {
             await this.initializeGameState();
             state = await this.fetchState();
         }
-        if (state) {
-            this.emitState(state);
+        if (!state) {
+            throw new Error('[LudoOnline] Não foi possível carregar o estado da sala.');
         }
+        this.emitState(state);
 
         this.startHeartbeat();
     }
@@ -104,7 +122,7 @@ export class LudoOnline {
     async syncWithServer() {
         if (!this.roomId || this.closed) return null;
         const state = await this.fetchState();
-        if (state) this.emitState(state);
+        if (state && !this.closed) this.emitState(state);
         return state;
     }
 
@@ -202,26 +220,53 @@ export class LudoOnline {
             updated_at: new Date().toISOString()
         };
         // Do not overwrite a state that another player may have created first.
-        const { error } = await supabase
+        const { data, error } = await supabase
             .from('ludo_game_state')
-            .upsert(payload, { onConflict: 'room_id', ignoreDuplicates: true });
+            .upsert(payload, { onConflict: 'room_id', ignoreDuplicates: true })
+            .select('*');
 
         if (error) console.error('[LudoOnline] Error initializing state:', error);
+        else if (data && data[0] && data[0].updated_at) this.trackUpdatedAt(data[0].updated_at);
     }
 
     /**
-     * Serialized, optimistic-concurrency save. Each write waits for the previous
-     * one, and only succeeds if no newer state was written in the meantime.
+     * Serialized, optimistic-concurrency save.
+     *
+     * Each write waits for the previous one and only succeeds if the row was
+     * still at `expectedUpdatedAt` (the timestamp our local state was based
+     * on). The returned promise always resolves with a structured result:
+     *   { ok: true, row }                    -> saved
+     *   { ok: false, conflict: true, row }   -> another client wrote first
+     *   { ok: false, error }                 -> permanent failure after retries
+     *
+     * `options.expectedUpdatedAt` is captured at call time so a remote row
+     * arriving while this write is queued cannot silently become the base of
+     * an already-decided local action.
      */
-    pushState(payload) {
+    pushState(payload, options = {}) {
+        const baseUpdatedAt = options.expectedUpdatedAt !== undefined
+            ? options.expectedUpdatedAt
+            : this.lastServerUpdatedAt;
+
         const task = async () => {
-            for (let attempt = 0; attempt < 2; attempt++) {
-                const expected = this.lastServerUpdatedAt;
+            for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt++) {
+                const expected = baseUpdatedAt;
+                const expectedMs = expected ? Date.parse(expected) : NaN;
+                const currentMs = this.lastServerUpdatedAt ? Date.parse(this.lastServerUpdatedAt) : NaN;
+                const prevMs = Math.max(
+                    Number.isFinite(expectedMs) ? expectedMs : 0,
+                    Number.isFinite(currentMs) ? currentMs : 0
+                );
+                // Keep updated_at strictly monotonic relative to the newest
+                // server timestamp we know (avoids equal timestamps from
+                // clients with slightly skewed clocks).
+                const updatedAt = new Date(Math.max(Date.now(), prevMs + 1)).toISOString();
+
                 const rowToWrite = {
                     current_turn: payload.current_turn,
                     last_dice_roll: payload.last_dice_roll,
                     pieces: payload.pieces,
-                    updated_at: new Date().toISOString()
+                    updated_at: updatedAt
                 };
 
                 let query = supabase
@@ -233,21 +278,28 @@ export class LudoOnline {
                 const { data, error } = await query.select('*');
                 if (error) {
                     console.error('[LudoOnline] Update error:', error);
-                    return null;
+                    if (isTransientError(error) && attempt < MAX_WRITE_ATTEMPTS - 1) {
+                        await sleep(200 * (attempt + 1));
+                        continue;
+                    }
+                    return { ok: false, conflict: false, error, row: null };
                 }
+
                 if (data && data.length > 0) {
                     const row = data[0];
                     if (row.updated_at) this.trackUpdatedAt(row.updated_at);
-                    return row;
+                    return { ok: true, conflict: false, error: null, row };
                 }
 
                 // Conflict: someone else wrote first. Fetch the canonical state.
                 const latest = await this.fetchState();
-                if (latest && this.onConflict) this.onConflict(latest);
-                else if (latest) this.emitState(latest);
-                return null;
+                if (latest) {
+                    if (this.onConflict) this.onConflict(latest);
+                    else this.emitState(latest);
+                }
+                return { ok: false, conflict: true, error: null, row: latest };
             }
-            return null;
+            return { ok: false, conflict: false, error: new Error('Falha ao salvar estado.'), row: null };
         };
 
         this.writeQueue = this.writeQueue.then(task, task);
@@ -255,8 +307,8 @@ export class LudoOnline {
     }
 
     // Backwards-compatible wrapper.
-    updateGame(turn, roll, pieces) {
-        return this.pushState({ current_turn: turn, last_dice_roll: roll, pieces });
+    updateGame(turn, roll, pieces, options = {}) {
+        return this.pushState({ current_turn: turn, last_dice_roll: roll, pieces }, options);
     }
 
     startHeartbeat() {

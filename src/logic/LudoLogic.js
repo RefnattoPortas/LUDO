@@ -66,14 +66,15 @@ export class LudoLogic {
     rollDice() {
         if (this.gameState !== 'WAITING_FOR_ROLL') return null;
 
+        const actor = this.getEffectiveTurn();
         let value;
-        if (Object.prototype.hasOwnProperty.call(this.forcedRolls, this.turn)) {
-            value = this.forcedRolls[this.turn];
-            delete this.forcedRolls[this.turn];
+        if (Object.prototype.hasOwnProperty.call(this.forcedRolls, actor)) {
+            value = this.forcedRolls[actor];
+            delete this.forcedRolls[actor];
         } else {
             // Pity Timer ("Proteção contra Má Sorte")
             const pityChances = [1 / 6, 1 / 6, 1 / 6, 1 / 6, 0.25, 0.35, 0.50, 0.70, 0.80, 1.0];
-            const misses = Math.min(this.missedSixes[this.turn] || 0, pityChances.length - 1);
+            const misses = Math.min(this.missedSixes[actor] || 0, pityChances.length - 1);
             const chanceForSix = pityChances[misses];
             value = Math.random() <= chanceForSix ? 6 : Math.floor(Math.random() * 5) + 1;
         }
@@ -84,13 +85,14 @@ export class LudoLogic {
 
     // Registers a known dice value (used by local rolls and state restore).
     applyRollValue(value) {
+        const actor = this.getEffectiveTurn();
         this.diceRoll = value;
         if (value === 6) {
             this.consecutiveSixes++;
-            this.missedSixes[this.turn] = 0;
+            this.missedSixes[actor] = 0;
         } else {
             this.consecutiveSixes = 0;
-            this.missedSixes[this.turn] = (this.missedSixes[this.turn] || 0) + 1;
+            this.missedSixes[actor] = (this.missedSixes[actor] || 0) + 1;
         }
         this.gameState = 'WAITING_FOR_MOVE';
         return this.diceRoll;
@@ -110,24 +112,42 @@ export class LudoLogic {
         return this.pieces[color].every(pos => pos === FINISH_POS);
     }
 
-    getEffectiveTurn() {
-        if (this.gameVariation !== 'TEAM') return this.turn;
-        if (this.hasFinished(this.turn)) {
+    /**
+     * Makes `turn` point to a color that can actually play. In TEAM mode, a
+     * player whose pieces all arrived passes control to their unfinished mate,
+     * so every client agrees who is acting without keeping a hidden "ghost"
+     * turn on a finished color.
+     */
+    normalizeTurn() {
+        if (!this.activePlayers.includes(this.turn)) {
+            this.turn = this.activePlayers[0] || 'RED';
+        }
+        if (this.gameVariation === 'TEAM' && this.hasFinished(this.turn)) {
             const teammate = this.getTeammate(this.turn);
-            if (!this.hasFinished(teammate)) return teammate;
+            if (teammate && this.activePlayers.includes(teammate) && !this.hasFinished(teammate)) {
+                this.turn = teammate;
+            }
         }
         return this.turn;
     }
 
+    getEffectiveTurn() {
+        return this.normalizeTurn();
+    }
+
     getNextTurn() {
-        let currentIndex = PLAYER_COLORS.indexOf(this.turn);
+        const current = this.getEffectiveTurn();
+        let currentIndex = PLAYER_COLORS.indexOf(current);
         if (currentIndex < 0) currentIndex = 0;
-        for (let i = 0; i < PLAYER_COLORS.length; i++) {
-            currentIndex = (currentIndex + 1) % PLAYER_COLORS.length;
-            const nextColor = PLAYER_COLORS[currentIndex];
-            if (this.activePlayers.includes(nextColor)) return nextColor;
+        for (let i = 1; i <= PLAYER_COLORS.length; i++) {
+            const nextColor = PLAYER_COLORS[(currentIndex + i) % PLAYER_COLORS.length];
+            if (!this.activePlayers.includes(nextColor)) continue;
+            // Finished TEAM colors are skipped entirely; otherwise turn order
+            // would hand control to the same teammate twice in a row.
+            if (this.gameVariation === 'TEAM' && this.hasFinished(nextColor)) continue;
+            return nextColor;
         }
-        return this.turn;
+        return current;
     }
 
     // Passes the turn to the next player (resets dice and consecutive sixes).
@@ -137,10 +157,12 @@ export class LudoLogic {
         this.diceRoll = 0;
         this.gameState = 'WAITING_FOR_ROLL';
         this.pendingSelection = null;
+        this.normalizeTurn();
     }
 
     // Keeps the turn for an extra roll (keeps consecutiveSixes count).
     keepTurn() {
+        this.turn = this.getEffectiveTurn();
         this.diceRoll = 0;
         this.gameState = 'WAITING_FOR_ROLL';
         this.pendingSelection = null;
@@ -175,6 +197,7 @@ export class LudoLogic {
     }
 
     movePiece(pieceIndex, forColor = this.getEffectiveTurn()) {
+        if (forColor !== this.getEffectiveTurn()) return { success: false };
         if (this.gameState !== 'WAITING_FOR_MOVE' || !this.canMovePiece(pieceIndex, forColor)) {
             return { success: false };
         }
@@ -448,7 +471,9 @@ export class LudoLogic {
 
     exportState() {
         return {
-            turn: this.turn,
+            activePlayers: [...this.activePlayers],
+            gameVariation: this.gameVariation,
+            turn: this.normalizeTurn(),
             diceRoll: this.diceRoll,
             consecutiveSixes: this.consecutiveSixes,
             missedSixes: { ...this.missedSixes },
@@ -467,6 +492,14 @@ export class LudoLogic {
 
     importState(state) {
         if (!state) return;
+        if (Array.isArray(state.activePlayers)) {
+            const validPlayers = [...new Set(state.activePlayers.filter(c => PLAYER_COLORS.includes(c)))];
+            if (validPlayers.length > 0) this.activePlayers = validPlayers;
+        }
+        if (typeof state.gameVariation === 'string'
+            && ['CLASSIC', 'TEAM', 'LUCK', 'TEAM_AI'].includes(state.gameVariation)) {
+            this.gameVariation = state.gameVariation;
+        }
         if (state.pieces) {
             PLAYER_COLORS.forEach(color => {
                 if (Array.isArray(state.pieces[color])) {
@@ -474,7 +507,11 @@ export class LudoLogic {
                 }
             });
         }
-        if (state.turn && PLAYER_COLORS.includes(state.turn)) this.turn = state.turn;
+        if (state.turn && PLAYER_COLORS.includes(state.turn)) {
+            this.turn = state.turn;
+        } else if (!this.activePlayers.includes(this.turn)) {
+            this.turn = this.activePlayers[0] || 'RED';
+        }
         if (typeof state.diceRoll === 'number') this.diceRoll = state.diceRoll;
         if (typeof state.consecutiveSixes === 'number') this.consecutiveSixes = state.consecutiveSixes;
         if (state.missedSixes) {
@@ -488,6 +525,7 @@ export class LudoLogic {
         if (state.gameState) this.gameState = state.gameState;
         this.lastChanceCardId = state.lastChanceCardId ?? null;
         this.pendingSelection = state.pendingSelection ? { ...state.pendingSelection } : null;
+        this.normalizeTurn();
     }
 
     // ---------- Victory ----------
