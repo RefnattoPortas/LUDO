@@ -1,16 +1,29 @@
 import Phaser from 'phaser';
-import { COLORS, DARK_COLORS } from '../constants';
 import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
 
 const DESIGN_W = 440;
 const DESIGN_H = 760;
 
+// Same palette used by the pawns on the board so the color choice preview
+// matches the real pieces (including the darker red and black outline).
+const PAWN_COLORS = {
+    BLUE:   { base: 0x2f80ed, light: 0x8ec5ff, dark: 0x123a73, glow: 0x4da3ff },
+    YELLOW: { base: 0xf2b705, light: 0xffe27a, dark: 0x7a5200, glow: 0xffd43b },
+    RED:    { base: 0xb91c1c, light: 0xf27a7a, dark: 0x5c0f12, glow: 0xff5a5a },
+    GREEN:  { base: 0x2fa84f, light: 0x8ce89c, dark: 0x14532d, glow: 0x51cf66 }
+};
+
 const COLOR_DATA = [
-    { key: 'BLUE',   hex: COLORS.BLUE,   label: 'Azul',     darkHex: DARK_COLORS.BLUE },
-    { key: 'YELLOW', hex: COLORS.YELLOW, label: 'Amarelo',  darkHex: DARK_COLORS.YELLOW },
-    { key: 'RED',    hex: COLORS.RED,    label: 'Vermelho', darkHex: DARK_COLORS.RED },
-    { key: 'GREEN',  hex: COLORS.GREEN,  label: 'Verde',    darkHex: DARK_COLORS.GREEN },
-];
+    { key: 'BLUE',   label: 'Azul' },
+    { key: 'YELLOW', label: 'Amarelo' },
+    { key: 'RED',    label: 'Vermelho' },
+    { key: 'GREEN',  label: 'Verde' },
+].map(item => ({
+    ...item,
+    hex: PAWN_COLORS[item.key].base,
+    darkHex: PAWN_COLORS[item.key].dark,
+    palette: PAWN_COLORS[item.key]
+}));
 
 export class ColorPickScene extends Phaser.Scene {
     constructor() {
@@ -233,7 +246,7 @@ export class ColorPickScene extends Phaser.Scene {
         glow.fillRoundedRect(-w/2 - 4, -h/2 - 4, w + 8, h + 8, 22);
         glow.setVisible(false);
         
-        const pawn = this.drawPawn(cd.hex, cd.darkHex);
+        const pawn = this.drawPawn(PAWN_COLORS[cd.key]);
         pawn.setScale(0.85); // Scaled pawn down
         pawn.y = -5;
         
@@ -353,16 +366,81 @@ export class ColorPickScene extends Phaser.Scene {
         this.instructionText.setText('Selecione as cores necessárias para começar!').setFill('#ff5555');
     }
 
-    drawPawn(color, darkColor) {
+    drawPawn(palette) {
         const g = this.add.graphics();
         const y = -10;
-        g.fillStyle(0x000000, 0.2); g.fillEllipse(0, y + 46, 40, 14);
-        g.fillStyle(color, 1); g.lineStyle(2, darkColor, 1);
-        g.fillEllipse(0, y + 36, 40, 16); g.strokeEllipse(0, y + 36, 40, 16);
-        g.beginPath(); g.moveTo(-18, y + 36); g.lineTo(-8, y + 4); g.lineTo(8, y + 4); g.lineTo(18, y + 36);
-        g.closePath(); g.fillPath(); g.strokePath();
-        g.fillCircle(0, y - 4, 16); g.strokeCircle(0, y - 4, 16);
-        g.fillStyle(0xffffff, 0.3); g.fillCircle(-5, y - 9, 5);
+
+        // Ground shadow
+        g.fillStyle(0x000000, 0.25);
+        g.fillEllipse(0, y + 46, 42, 14);
+
+        // 2px black silhouette around base, torso and head. The colored
+        // pieces below are drawn inset so the black border stays visible.
+        g.fillStyle(0x000000, 1);
+        g.fillEllipse(0, y + 36, 44, 20);
+        g.beginPath();
+        g.moveTo(-18, y + 36);
+        g.lineTo(-9.5, y + 2);
+        g.lineTo(9.5, y + 2);
+        g.lineTo(18, y + 36);
+        g.closePath();
+        g.fillPath();
+        g.fillCircle(0, y - 4, 18);
+
+        // Base (dark rim + colored top + gloss)
+        g.fillStyle(palette.dark, 1);
+        g.fillEllipse(0, y + 36, 40, 16);
+        g.fillStyle(palette.base, 1);
+        g.fillEllipse(0, y + 34.5, 36, 12);
+        g.fillStyle(palette.light, 0.6);
+        g.fillEllipse(-2, y + 32.5, 25, 5);
+
+        // Torso (dark outer edge)
+        g.fillStyle(palette.dark, 1);
+        g.beginPath();
+        g.moveTo(-16, y + 34);
+        g.lineTo(-8, y + 3);
+        g.lineTo(8, y + 3);
+        g.lineTo(16, y + 34);
+        g.closePath();
+        g.fillPath();
+
+        // Torso (main color)
+        g.fillStyle(palette.base, 1);
+        g.beginPath();
+        g.moveTo(-13.5, y + 33);
+        g.lineTo(-6.5, y + 4.5);
+        g.lineTo(6.5, y + 4.5);
+        g.lineTo(13.5, y + 33);
+        g.closePath();
+        g.fillPath();
+
+        // Left light reflection
+        g.fillStyle(palette.light, 0.55);
+        g.beginPath();
+        g.moveTo(-10.5, y + 31);
+        g.lineTo(-4.8, y + 5);
+        g.lineTo(-1.5, y + 5);
+        g.lineTo(-5, y + 31);
+        g.closePath();
+        g.fillPath();
+
+        // Collar ring
+        g.fillStyle(palette.dark, 0.95);
+        g.fillEllipse(0, y + 3, 18, 7);
+        g.fillStyle(palette.light, 0.85);
+        g.fillEllipse(0, y + 2, 14, 4.5);
+
+        // Head (dark rim + colored sphere + glossy highlights)
+        g.fillStyle(palette.dark, 1);
+        g.fillCircle(0, y - 4, 16);
+        g.fillStyle(palette.base, 1);
+        g.fillCircle(0, y - 4, 14);
+        g.fillStyle(palette.light, 0.75);
+        g.fillCircle(-4.5, y - 8.5, 5);
+        g.fillStyle(0xffffff, 0.7);
+        g.fillCircle(-5.5, y - 9.5, 2.4);
+
         return g;
     }
 }
