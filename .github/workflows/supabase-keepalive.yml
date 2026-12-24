@@ -2,8 +2,10 @@ name: Supabase Keep-Alive
 
 on:
   schedule:
-    # A cada 12 horas (00:17 e 12:17 UTC). Fora do minuto 0 para evitar atraso da fila do GitHub.
-    - cron: '17 */12 * * *'
+    # O cron do GitHub não aceita "a cada 36 horas". Alternamos 00:17 e 12:17 UTC
+    # em dias intercalados para manter o ciclo de ~36 horas entre execuções.
+    - cron: '17 0 1,4,7,10,13,16,19,22,25,28,31 * *'
+    - cron: '17 12 2,5,8,11,14,17,20,23,26,29 * *'
   workflow_dispatch:
 
 permissions:
@@ -16,6 +18,7 @@ concurrency:
 jobs:
   keepalive:
     runs-on: ubuntu-latest
+    environment: production
     timeout-minutes: 5
     steps:
       - name: Checkout

@@ -35,7 +35,7 @@ A URL e a chave anon/publishable ficam em `src/supabase.js`. As tabelas usadas p
 
 ### Manter o Supabase ativo (anti-pausa)
 
-O repositório inclui um workflow do GitHub Actions que consulta o Supabase a cada 12 horas para evitar a pausa por inatividade do plano gratuito. Enquanto os secrets não forem cadastrados, a execução é ignorada sem falhar.
+O repositório inclui um workflow do GitHub Actions que consulta o Supabase em um ciclo de aproximadamente 36 horas para evitar a pausa por inatividade do plano gratuito. Ele usa o ambiente `production` (onde ficam os secrets) e, enquanto os secrets não forem cadastrados, a execução é ignorada sem falhar.
 
 Passo a passo completo em [`docs/SUPABASE-KEEPALIVE.md`](docs/SUPABASE-KEEPALIVE.md).
 
@@ -45,4 +45,4 @@ Passo a passo completo em [`docs/SUPABASE-KEEPALIVE.md`](docs/SUPABASE-KEEPALIVE
 - `src/scenes/` — menu, seleção de cores, lobby e partida
 - `src/utils/responsive.js` — escala responsiva das cenas
 - `scripts/supabase-keepalive.mjs` — consulta leve usada pelo workflow
-- `.github/workflows/supabase-keepalive.yml` — agendamento a cada 12 horas
+- `.github/workflows/supabase-keepalive.yml` — agendamento automático em ciclo de ~36 horas
