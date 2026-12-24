@@ -2,6 +2,7 @@ import { MenuScene } from './scenes/MenuScene';
 import { ColorPickScene } from './scenes/ColorPickScene';
 import { LobbyScene } from './scenes/LobbyScene';
 import { GameScene } from './scenes/GameScene';
+import { SUPABASE_URL, SUPABASE_ANON_KEY } from './supabase';
 
 const config = {
     type: Phaser.AUTO,
@@ -21,17 +22,36 @@ const config = {
 const game = new Phaser.Game(config);
 
 // Global cleanup on window close/refresh
-window.addEventListener('beforeunload', async () => {
-    const activeScene = game.scene.getScenes(true)[0];
-    if (activeScene && activeScene.joinedRoom && activeScene.myColor) {
-        // Simple fetch-like delete to be as fast as possible on exit
-        const SUPABASE_URL = 'https://ebujbtckuqiidxdnjpgl.supabase.co';
-        const SUPABASE_KEY = 'sb_publishable_ZgG1kV-reMXnCClN6eW1bw_Wp93APF4';
-        
-        const url = `${SUPABASE_URL}/rest/v1/ludo_players?room_id=eq.${activeScene.joinedRoom.id}&color=eq.${activeScene.myColor}`;
-        navigator.sendBeacon(url, JSON.stringify({
-            method: 'DELETE',
-            headers: { 'apikey': SUPABASE_KEY, 'Authorization': `Bearer ${SUPABASE_KEY}` }
-        }));
-    }
+window.addEventListener('beforeunload', () => {
+    const scenes = game.scene.getScenes(true);
+    scenes.forEach(activeScene => {
+        let roomId = null;
+        let color = null;
+
+        if (activeScene.scene.key === 'LobbyScene' && activeScene.joinedRoom && activeScene.myColor) {
+            roomId = activeScene.joinedRoom.id;
+            color = activeScene.myColor;
+        } else if (activeScene.mode === 'ONLINE' && activeScene.roomId && activeScene.playerColor) {
+            roomId = activeScene.roomId;
+            color = activeScene.playerColor;
+        }
+
+        if (roomId && color) {
+            const url = `${SUPABASE_URL}/rest/v1/ludo_players?room_id=eq.${roomId}&color=eq.${color}`;
+            // fetch with keepalive is the only reliable way to send a DELETE on unload
+            // (navigator.sendBeacon always sends POST).
+            try {
+                fetch(url, {
+                    method: 'DELETE',
+                    keepalive: true,
+                    headers: {
+                        'apikey': SUPABASE_ANON_KEY,
+                        'Authorization': `Bearer ${SUPABASE_ANON_KEY}`
+                    }
+                }).catch(() => {});
+            } catch (e) {
+                // ignore
+            }
+        }
+    });
 });

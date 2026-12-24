@@ -1,125 +1,306 @@
 import { supabase } from '../supabase';
 
+const PLAYER_COLORS = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
+
+function makeInitialPieces() {
+    return {
+        RED: [0, 0, 0, 0],
+        BLUE: [0, 0, 0, 0],
+        YELLOW: [0, 0, 0, 0],
+        GREEN: [0, 0, 0, 0],
+        _sync: {
+            rev: 0,
+            state: {
+                gameState: 'WAITING_FOR_ROLL',
+                consecutiveSixes: 0,
+                missedSixes: { RED: 0, BLUE: 0, YELLOW: 0, GREEN: 0 },
+                forcedRolls: {},
+                lastChanceCardId: null,
+                pendingSelection: null
+            },
+            action: { type: 'INIT' }
+        }
+    };
+}
+
 export class LudoOnline {
-    constructor(roomId, onStateUpdate) {
-        this.roomId = roomId;
+    /**
+     * @param {string|number} roomId
+     * @param {(row: object) => void} onStateUpdate
+     * @param {(status: string) => void} [onStatusChange]
+     * @param {(latestRow: object) => void} [onConflict]
+     */
+    constructor(roomId, onStateUpdate, onStatusChange = null, onConflict = null) {
+        this.roomId = Number(roomId);
         this.onStateUpdate = onStateUpdate;
+        this.onStatusChange = onStatusChange;
+        this.onConflict = onConflict;
         this.channel = null;
-        this.subscription = null;
+        this.subscription = null; // compatibility alias
+        this.closed = false;
+        this.leftRoom = false;
+        this.reconnectTimer = null;
+        this.reconnectDelay = 1000;
+        this.writeQueue = Promise.resolve();
+        this.lastServerUpdatedAt = null;
+        this.joinedColor = null;
+        this.heartbeatTimer = null;
+        this._connectToken = 0;
     }
 
     async joinRoom(color) {
-        // 1. Insert player into ludo_players
-        const { data, error } = await supabase
+        this.closed = false;
+        this.leftRoom = false;
+        this.joinedColor = color;
+        this.lastServerUpdatedAt = null;
+
+        // 1. Register presence in the room.
+        const { error } = await supabase
             .from('ludo_players')
             .upsert(
-                { room_id: this.roomId, color, last_active: new Date() },
+                { room_id: this.roomId, color, last_active: new Date().toISOString() },
                 { onConflict: 'room_id,color' }
-            )
-            .select();
-        
-        if (error) throw error;
+            );
 
-        // 2. Subscribe to REALTIME game_state changes
+        if (error) {
+            console.error('[LudoOnline] joinRoom error:', error);
+            throw error;
+        }
+
+        // 2. Subscribe to realtime changes (before fetching to avoid gaps).
         this.subscribeToRoom();
 
-        // 3. Get initial state
-        await this.syncWithServer();
+        // 3. Get initial state from server.
+        let state = await this.fetchState();
+        if (!state) {
+            await this.initializeGameState();
+            state = await this.fetchState();
+        }
+        if (state) {
+            this.emitState(state);
+        }
+
+        this.startHeartbeat();
+    }
+
+    async fetchState() {
+        if (!this.roomId) return null;
+        const { data, error } = await supabase
+            .from('ludo_game_state')
+            .select('*')
+            .eq('room_id', this.roomId)
+            .maybeSingle();
+
+        if (error) {
+            console.error('[LudoOnline] fetchState error:', error);
+            return null;
+        }
+        if (data && data.updated_at) {
+            this.trackUpdatedAt(data.updated_at);
+        }
+        return data;
     }
 
     async syncWithServer() {
-        if (!this.roomId) return;
-        const { data: stateData, error } = await supabase
-            .from('ludo_game_state')
-            .select('*')
-            .eq('room_id', Number(this.roomId))
-            .maybeSingle();
-        
-        if (error) {
-            console.error("[LudoOnline] Sync error:", error);
-            return;
-        }
+        if (!this.roomId || this.closed) return null;
+        const state = await this.fetchState();
+        if (state) this.emitState(state);
+        return state;
+    }
 
-        if (stateData) {
-            this.onStateUpdate(stateData);
-        } else {
-            await this.initializeGameState();
-            this.onStateUpdate({
-                current_turn: 'RED',
-                last_dice_roll: 0,
-                pieces: { RED: [0, 0, 0, 0], BLUE: [0, 0, 0, 0], YELLOW: [0, 0, 0, 0], GREEN: [0, 0, 0, 0] }
-            });
+    trackUpdatedAt(updatedAt) {
+        if (!updatedAt) return;
+        const newMs = Date.parse(updatedAt);
+        const curMs = this.lastServerUpdatedAt ? Date.parse(this.lastServerUpdatedAt) : NaN;
+        if (!Number.isFinite(curMs) || !Number.isFinite(newMs) || newMs >= curMs) {
+            this.lastServerUpdatedAt = updatedAt;
         }
+    }
+
+    emitState(row) {
+        if (!row || this.closed) return;
+        if (row.updated_at) this.trackUpdatedAt(row.updated_at);
+        if (this.onStateUpdate) this.onStateUpdate(row);
     }
 
     subscribeToRoom() {
-        if (this.subscription) {
-            supabase.removeChannel(this.subscription);
-        }
+        if (this.closed) return;
+        this.removeChannelOnly();
 
-        this.subscription = supabase
-            .channel(`room_sync_${this.roomId}_${Date.now()}`)
-            .on('postgres_changes', { 
-                event: 'UPDATE', 
-                schema: 'public', 
+        this._connectToken++;
+        const channelName = `room_sync_${this.roomId}_${this._connectToken}`;
+        const handlePayload = (payload) => {
+            if (this.closed) return;
+            if (payload && payload.new) this.emitState(payload.new);
+        };
+
+        const channel = supabase
+            .channel(channelName)
+            .on('postgres_changes', {
+                event: 'UPDATE',
+                schema: 'public',
                 table: 'ludo_game_state',
-                filter: `room_id=eq.${Number(this.roomId)}`
-            }, payload => {
-                if (payload.new) {
-                    console.log(`[LudoOnline] Realtime update for room ${this.roomId}`);
-                    this.onStateUpdate(payload.new);
-                }
-            })
+                filter: `room_id=eq.${this.roomId}`
+            }, handlePayload)
+            .on('postgres_changes', {
+                event: 'INSERT',
+                schema: 'public',
+                table: 'ludo_game_state',
+                filter: `room_id=eq.${this.roomId}`
+            }, handlePayload)
             .subscribe((status) => {
                 console.log(`[RealtimeStatus] Room ${this.roomId}: ${status}`);
-                if (status === 'CHANNEL_ERROR' || status === 'CLOSED') {
-                    // Auto-reconnect after 3 seconds if connection fails
-                    setTimeout(() => this.subscribeToRoom(), 3000);
+                if (this.onStatusChange) this.onStatusChange(status);
+                if (this.closed) return;
+                if (status === 'SUBSCRIBED') {
+                    this.reconnectDelay = 1000;
+                    if (this.reconnectTimer) {
+                        clearTimeout(this.reconnectTimer);
+                        this.reconnectTimer = null;
+                    }
+                    // Catch anything missed during the reconnect window.
+                    this.syncWithServer();
+                } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+                    this.scheduleReconnect();
                 }
             });
+
+        this.channel = channel;
+        this.subscription = channel;
+    }
+
+    scheduleReconnect() {
+        if (this.closed || this.reconnectTimer) return;
+        const delay = this.reconnectDelay;
+        this.reconnectDelay = Math.min(this.reconnectDelay * 2, 8000);
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            if (!this.closed) this.subscribeToRoom();
+        }, delay);
+    }
+
+    removeChannelOnly() {
+        const ch = this.channel;
+        this.channel = null;
+        this.subscription = null;
+        if (ch) {
+            try {
+                const result = supabase.removeChannel(ch);
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch (e) {
+                // ignore cleanup errors
+            }
+        }
     }
 
     async initializeGameState() {
-        const { error } = await supabase.from('ludo_game_state').upsert({
-            room_id: Number(this.roomId),
+        const payload = {
+            room_id: this.roomId,
             current_turn: 'RED',
             last_dice_roll: 0,
-            pieces: { RED: [0, 0, 0, 0], BLUE: [0, 0, 0, 0], YELLOW: [0, 0, 0, 0], GREEN: [0, 0, 0, 0] },
+            pieces: makeInitialPieces(),
             updated_at: new Date().toISOString()
-        }, { onConflict: 'room_id' });
-        
-        if (error) console.error("[LudoOnline] Error initializing state:", error);
-    }
-
-    async updateGame(turn, roll, pieces) {
-        if (!this.roomId) return;
-        
+        };
+        // Do not overwrite a state that another player may have created first.
         const { error } = await supabase
             .from('ludo_game_state')
-            .update({ 
-                current_turn: turn, 
-                last_dice_roll: roll, 
-                pieces: pieces,
-                updated_at: new Date().toISOString() 
-            })
-            .eq('room_id', Number(this.roomId));
-            
-        if (error) console.error("[LudoOnline] Update Error:", error);
+            .upsert(payload, { onConflict: 'room_id', ignoreDuplicates: true });
+
+        if (error) console.error('[LudoOnline] Error initializing state:', error);
+    }
+
+    /**
+     * Serialized, optimistic-concurrency save. Each write waits for the previous
+     * one, and only succeeds if no newer state was written in the meantime.
+     */
+    pushState(payload) {
+        const task = async () => {
+            for (let attempt = 0; attempt < 2; attempt++) {
+                const expected = this.lastServerUpdatedAt;
+                const rowToWrite = {
+                    current_turn: payload.current_turn,
+                    last_dice_roll: payload.last_dice_roll,
+                    pieces: payload.pieces,
+                    updated_at: new Date().toISOString()
+                };
+
+                let query = supabase
+                    .from('ludo_game_state')
+                    .update(rowToWrite)
+                    .eq('room_id', this.roomId);
+                if (expected) query = query.eq('updated_at', expected);
+
+                const { data, error } = await query.select('*');
+                if (error) {
+                    console.error('[LudoOnline] Update error:', error);
+                    return null;
+                }
+                if (data && data.length > 0) {
+                    const row = data[0];
+                    if (row.updated_at) this.trackUpdatedAt(row.updated_at);
+                    return row;
+                }
+
+                // Conflict: someone else wrote first. Fetch the canonical state.
+                const latest = await this.fetchState();
+                if (latest && this.onConflict) this.onConflict(latest);
+                else if (latest) this.emitState(latest);
+                return null;
+            }
+            return null;
+        };
+
+        this.writeQueue = this.writeQueue.then(task, task);
+        return this.writeQueue;
+    }
+
+    // Backwards-compatible wrapper.
+    updateGame(turn, roll, pieces) {
+        return this.pushState({ current_turn: turn, last_dice_roll: roll, pieces });
+    }
+
+    startHeartbeat() {
+        this.stopHeartbeat();
+        this.heartbeatTimer = setInterval(() => {
+            if (this.closed || !this.joinedColor) return;
+            supabase
+                .from('ludo_players')
+                .update({ last_active: new Date().toISOString() })
+                .match({ room_id: this.roomId, color: this.joinedColor })
+                .then(() => {}, () => {});
+        }, 10000);
+    }
+
+    stopHeartbeat() {
+        if (this.heartbeatTimer) {
+            clearInterval(this.heartbeatTimer);
+            this.heartbeatTimer = null;
+        }
     }
 
     async leaveRoom(color) {
+        if (this.leftRoom) return;
+        this.leftRoom = true;
+        this.closed = true;
         console.log(`[LudoOnline] Leaving room ${this.roomId}`);
-        if (color) {
+
+        if (this.reconnectTimer) {
+            clearTimeout(this.reconnectTimer);
+            this.reconnectTimer = null;
+        }
+        this.stopHeartbeat();
+        this.removeChannelOnly();
+
+        const targetColor = color || this.joinedColor;
+        if (targetColor) {
             try {
                 await supabase
                     .from('ludo_players')
                     .delete()
-                    .match({ room_id: Number(this.roomId), color: color });
-            } catch (e) {}
-        }
-        if (this.subscription) {
-            supabase.removeChannel(this.subscription);
-            this.subscription = null;
+                    .match({ room_id: this.roomId, color: targetColor });
+            } catch (e) {
+                // ignore
+            }
         }
     }
 }

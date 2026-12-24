@@ -1,4 +1,8 @@
 import Phaser from 'phaser';
+import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
+
+const DESIGN_W = 460;
+const DESIGN_H = 760;
 
 export class MenuScene extends Phaser.Scene {
     constructor() {
@@ -13,19 +17,12 @@ export class MenuScene extends Phaser.Scene {
     }
 
     create() {
-        const W = this.cameras.main.width;
-        const H = this.cameras.main.height;
-        const cx = W / 2;
-        const cy = H / 2;
-        
-        // Background
-        const bg = this.add.image(cx, cy, 'menu_bg');
-        const scaleX = W / bg.width;
-        const scaleY = H / bg.height;
-        bg.setScale(Math.max(scaleX, scaleY) || 1);
+        setupResponsiveStage(this, DESIGN_W, DESIGN_H, 1.5);
+        createResponsiveBackground(this, 'menu_bg', 0.45, -5);
 
-        // Dark overlay for readability
-        this.add.rectangle(0, 0, W, H, 0x000000, 0.45).setOrigin(0);
+        const W = DESIGN_W;
+        const H = DESIGN_H;
+        const cx = W / 2;
 
         // Title
         this.add.text(cx, H * 0.18, 'LUDO ONLINE', {

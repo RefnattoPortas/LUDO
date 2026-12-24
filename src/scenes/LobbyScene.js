@@ -1,5 +1,11 @@
 import Phaser from 'phaser';
 import { supabase } from '../supabase';
+import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
+
+const STALE_MS = 20000; // players without heartbeat for 20s are considered gone
+const ALL_COLORS = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
+const DESIGN_W = 440;
+const DESIGN_H = 740;
 
 export class LobbyScene extends Phaser.Scene {
     constructor() {
@@ -11,50 +17,61 @@ export class LobbyScene extends Phaser.Scene {
     }
 
     async create() {
-        const cx = this.cameras.main.centerX;
-        const cy = this.cameras.main.centerY;
-        const W = this.cameras.main.width;
-        const H = this.cameras.main.height;
-
+        // Scene state (reset every time the scene starts)
         this.joinedRoom = null;
         this.myColor = null;
+        this.joinedVariation = null;
+        this.joinedMaxPlayers = null;
         this.isStarting = false;
+        this.joining = false;
+        this.checkingUpdate = false;
+        this.pendingUpdate = false;
+        this.roomChannel = null;
+        this.fallbackTimer = null;
+        this.heartbeatTimer = null;
+        this.startTimer = null;
+        this.fadeHandler = null;
 
-        // Background
-        const bg = this.add.image(cx, cy, 'lobby_bg').setDepth(-2);
-        bg.setScale(Math.max(W / bg.width, H / bg.height) || 1);
+        setupResponsiveStage(this, DESIGN_W, DESIGN_H, 1.35);
+        createResponsiveBackground(this, 'lobby_bg', 0.65, -2);
 
-        // Dark overlay
-        this.add.rectangle(0, 0, W, H, 0x000000, 0.65).setOrigin(0).setDepth(-1);
+        const cx = DESIGN_W / 2;
+        const cy = DESIGN_H / 2;
+        const W = DESIGN_W;
+        const H = DESIGN_H;
 
         // Back button
-        this.backBtn = this.add.text(30, 30, '← Voltar', {
-            fontSize: '17px', fontFamily: 'Arial', fill: '#ffffff',
+        this.backBtn = this.add.text(22, 22, '← Voltar', {
+            fontSize: '16px', fontFamily: 'Arial', fill: '#ffffff',
             backgroundColor: '#333333', padding: { x: 10, y: 6 }
         })
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', () => this.leaveAndBack());
 
         // Title
-        this.titleText = this.add.text(cx, 80, 'Multiplayer Online', {
-            fontSize: '40px', fontFamily: 'Arial Black, Arial', fontWeight: 'bold', fill: '#ffffff',
+        this.titleText = this.add.text(cx, 58, 'Multiplayer Online', {
+            fontSize: '30px', fontFamily: 'Arial Black, Arial', fontWeight: 'bold', fill: '#ffffff',
             shadow: { offsetX: 2, offsetY: 3, color: '#000', blur: 8, fill: true }
         }).setOrigin(0.5);
 
-        this.instructionText = this.add.text(cx, 135, 'Escolha o modo de jogo', {
-            fontSize: '18px', fontFamily: 'Arial', fill: '#aaaaaa'
+        this.instructionText = this.add.text(cx, 100, 'Escolha o modo de jogo', {
+            fontSize: '15px', fontFamily: 'Arial', fill: '#aaaaaa'
         }).setOrigin(0.5);
 
         // Create Room Cards (Vertical List)
         this.roomsContainer = this.add.container(0, 0);
-        this.createAddButtons(cx, 170);
+        this.createAddButtons(cx, 150);
 
         // Waiting Overlay (hidden by default)
         this.createWaitingOverlay(cx, cy, W, H);
+
+        // Phaser does not call a plain shutdown() method automatically.
+        this.events.once('shutdown', () => this.cleanupLobby());
+        this.events.once('destroy', () => this.cleanupLobby());
     }
 
     createAddButtons(x, y) {
-        const gapY = 90;
+        const gapY = 86;
         this.createModernCard(x, y, "DUELO (2 Jog)", "Clássico", 0x4CAF50, () => this.findOrCreateAndJoin(2, 'CLASSIC'));
         this.createModernCard(x, y + gapY, "COMPLETA (4)", "Clássico", 0x2196F3, () => this.findOrCreateAndJoin(4, 'CLASSIC'));
         this.createModernCard(x, y + gapY * 2, "SORTE/AZAR (2)", "Cartas", 0xFF9800, () => this.findOrCreateAndJoin(2, 'LUCK'));
@@ -65,13 +82,13 @@ export class LobbyScene extends Phaser.Scene {
 
     createModernCard(x, y, title, subtitle, color, callback) {
         const container = this.add.container(x, y);
-        const w = 304, h = 80; // Reduced from 380 (20%)
+        const w = 360, h = 76;
 
         // Glass background
         const bg = this.add.graphics();
         bg.fillStyle(0x1a1a2e, 0.85);
         bg.fillRoundedRect(-w/2, -h/2, w, h, 14);
-        
+
         // Neon edge
         const edge = this.add.graphics();
         edge.lineStyle(2, color, 1);
@@ -80,34 +97,37 @@ export class LobbyScene extends Phaser.Scene {
         // Icon Area
         const iconBg = this.add.graphics();
         iconBg.fillStyle(color, 0.2);
-        iconBg.fillRoundedRect(-w/2 + 15, -h/2 + 15, 50, 50, 10);
-        
+        iconBg.fillRoundedRect(-w/2 + 15, -25, 50, 50, 10);
+
         // Simple Icon (Dots)
         const dots = this.add.graphics();
         dots.fillStyle(color, 1);
         if (title.includes("2")) {
-            dots.fillCircle(-w/2 + 30, -h/2 + 40, 6);
-            dots.fillCircle(-w/2 + 50, -h/2 + 40, 6);
+            dots.fillCircle(-w/2 + 30, 0, 6);
+            dots.fillCircle(-w/2 + 50, 0, 6);
         } else {
-            dots.fillCircle(-w/2 + 30, -h/2 + 30, 5);
-            dots.fillCircle(-w/2 + 50, -h/2 + 30, 5);
-            dots.fillCircle(-w/2 + 30, -h/2 + 50, 5);
-            dots.fillCircle(-w/2 + 50, -h/2 + 50, 5);
+            dots.fillCircle(-w/2 + 30, -10, 5);
+            dots.fillCircle(-w/2 + 50, -10, 5);
+            dots.fillCircle(-w/2 + 30, 10, 5);
+            dots.fillCircle(-w/2 + 50, 10, 5);
         }
 
-        const titleTxt = this.add.text(-w/2 + 85, -h/2 + 16, title, {
+        const titleTxt = this.add.text(-w/2 + 85, -h/2 + 12, title, {
             fontSize: '20px', fontFamily: 'Arial Black', fill: '#ffffff'
         });
 
-        const subTxt = this.add.text(-w/2 + 85, -h/2 + 44, subtitle, {
+        const subTxt = this.add.text(-w/2 + 85, -h/2 + 40, subtitle, {
             fontSize: '15px', fontFamily: 'Arial', fill: '#aaaaaa'
         });
 
         container.add([bg, edge, iconBg, dots, titleTxt, subTxt]);
-        
+
         container.setInteractive(new Phaser.Geom.Rectangle(-w/2, -h/2, w, h), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
-        
-        container.on('pointerdown', callback);
+
+        container.on('pointerdown', () => {
+            if (this.joining || this.joinedRoom || this.isStarting) return;
+            callback();
+        });
         container.on('pointerover', () => {
             this.tweens.add({ targets: container, scale: 1.03, duration: 150 });
             edge.clear().lineStyle(3, color, 1).strokeRoundedRect(-w/2, -h/2, w, h, 14);
@@ -128,156 +148,268 @@ export class LobbyScene extends Phaser.Scene {
         bg.fillRoundedRect(-75, -20, 150, 40, 10);
         bg.lineStyle(2, 0xffffff, 0.5);
         bg.strokeRoundedRect(-75, -20, 150, 40, 10);
-        
+
         const txt = this.add.text(0, 0, label, {
             fontSize: '14px', fontFamily: 'Arial Black', fill: '#fff'
         }).setOrigin(0.5);
-        
+
         container.add([bg, txt]);
         container.setInteractive(new Phaser.Geom.Rectangle(-75, -20, 150, 40), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
         container.on('pointerdown', callback);
         return container;
     }
 
-    async findOrCreateAndJoin(maxPlayers, variation = 'CLASSIC') {
-        try {
-            this.instructionText.setText("Buscando sala...");
-            
-            let nameSuffix = '';
-            if (variation === 'TEAM') nameSuffix = ' | DUPLAS';
-            if (variation === 'TEAM_AI') nameSuffix = ' | HUM vs IA';
-            if (variation === 'LUCK') nameSuffix = ' | SORTE/AZAR';
+    isSceneActive() {
+        return !!(this.sys && this.sys.isActive());
+    }
 
+    deriveVariation(name) {
+        const n = name || '';
+        if (n.includes('DUPLAS')) return 'TEAM';
+        if (n.includes('HUM vs IA')) return 'TEAM_AI';
+        if (n.includes('SORTE')) return 'LUCK';
+        return 'CLASSIC';
+    }
+
+    variationSuffix(variation) {
+        if (variation === 'TEAM') return ' | DUPLAS';
+        if (variation === 'TEAM_AI') return ' | HUM vs IA';
+        if (variation === 'LUCK') return ' | SORTE/AZAR';
+        return '';
+    }
+
+    /**
+     * Returns fresh players of a room, deleting rows whose heartbeat is stale.
+     * @returns {Promise<Array<{color: string}>|null>}
+     */
+    async getFreshPlayers(roomId) {
+        const { data, error } = await supabase
+            .from('ludo_players')
+            .select('color, last_active')
+            .eq('room_id', roomId);
+
+        if (error) {
+            console.error('[Lobby] Error loading players:', error);
+            return null;
+        }
+
+        const now = Date.now();
+        const fresh = [];
+        const staleColors = [];
+        (data || []).forEach(p => {
+            const ts = p.last_active ? Date.parse(p.last_active) : NaN;
+            const isStale = !Number.isFinite(ts) || (now - ts) > STALE_MS;
+            if (!p.color || isStale) {
+                if (p.color) staleColors.push(p.color);
+            } else {
+                fresh.push({ color: p.color });
+            }
+        });
+
+        if (staleColors.length > 0) {
+            const { error: delError } = await supabase
+                .from('ludo_players')
+                .delete()
+                .eq('room_id', roomId)
+                .in('color', staleColors);
+            if (delError) console.warn('[Lobby] Could not remove stale players:', delError);
+        }
+
+        return fresh;
+    }
+
+    async findOrCreateAndJoin(maxPlayers, variation = 'CLASSIC') {
+        if (this.joining || this.joinedRoom || this.isStarting) return;
+        this.joining = true;
+        if (this.instructionText) {
+            this.instructionText.setFill('#aaaaaa').setText('Buscando sala...');
+        }
+
+        try {
             console.log(`[Lobby] Searching for ${maxPlayers} jog room (${variation})`);
 
-            // 1. Try to find an existing room
-            const { data: rooms, error } = await supabase
-                .from('ludo_rooms')
-                .select(`id, name, max_players, status`)
-                .eq('max_players', maxPlayers)
-                .eq('status', 'LIVRE')
-                .order('created_at', { ascending: true });
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (!this.isSceneActive()) return;
 
-            if (error) throw error;
+                // 1. Try to find a waiting room for the same variation/max players.
+                const { data: rooms, error } = await supabase
+                    .from('ludo_rooms')
+                    .select('id, name, max_players, status')
+                    .eq('max_players', maxPlayers)
+                    .eq('status', 'LIVRE')
+                    .order('created_at', { ascending: true });
 
-            let targetRoom = null;
-            if (rooms && rooms.length > 0) {
-                // To avoid the complex join query, let's just pick a room and check players in the next step
-                // or if we have few rooms, we can query each.
-                // For simplicity, let's just check the first 5 rooms name match
-                for (const r of rooms) {
-                    if (r.name.includes(nameSuffix)) {
-                        // Check player count manually to be safe if relations are missing
-                        const { count } = await supabase
-                            .from('ludo_players')
-                            .select('*', { count: 'exact', head: true })
-                            .eq('room_id', r.id);
-                        
-                        if ((count || 0) < maxPlayers) {
-                            targetRoom = r;
-                            break;
-                        }
+                if (error) throw error;
+                if (!this.isSceneActive()) return;
+
+                let targetRoom = null;
+                for (const r of (rooms || [])) {
+                    // Only join rooms of the same game variation (Classic suffix is empty).
+                    if (this.deriveVariation(r.name) !== variation) continue;
+                    const players = await this.getFreshPlayers(r.id);
+                    if (!this.isSceneActive()) return;
+                    if (players && players.length < maxPlayers) {
+                        targetRoom = r;
+                        break;
                     }
                 }
+
+                // 2. If no room found, create a new one.
+                if (!targetRoom) {
+                    console.log("[Lobby] Creating new room...");
+                    const roomName = `Partida ${maxPlayers} Jogadores${this.variationSuffix(variation)}`;
+                    const { data: newRoom, error: createError } = await supabase
+                        .from('ludo_rooms')
+                        .insert({
+                            name: roomName,
+                            max_players: maxPlayers,
+                            status: 'LIVRE'
+                        })
+                        .select()
+                        .single();
+
+                    if (createError) throw createError;
+                    if (!this.isSceneActive()) {
+                        // Scene changed while creating the room; do not leave an orphan entry.
+                        return;
+                    }
+                    targetRoom = newRoom;
+                }
+
+                if (!targetRoom || !targetRoom.id) {
+                    throw new Error("Não foi possível obter um ID de sala válido.");
+                }
+
+                // 3. Join the room (returns false if it filled up in the meantime).
+                const joined = await this.joinRoom(targetRoom, variation, maxPlayers);
+                if (joined) return;
             }
 
-            // 2. If no room found, create a new one
-            if (!targetRoom) {
-                console.log("[Lobby] Creating new room...");
-                const roomName = `Partida ${maxPlayers} Jogadores${nameSuffix}`;
-                const { data: newRoom, error: createError } = await supabase
-                    .from('ludo_rooms')
-                    .insert({
-                        name: roomName,
-                        max_players: maxPlayers,
-                        status: 'LIVRE'
-                    })
-                    .select()
-                    .single();
-                
-                if (createError) throw createError;
-                targetRoom = newRoom;
-            }
-
-            // 3. Join the room
-            if (targetRoom && targetRoom.id) {
-                await this.joinRoom(targetRoom);
-            } else {
-                throw new Error("Não foi possível obter um ID de sala válido.");
-            }
+            throw new Error("Não foi possível encontrar uma sala com vaga disponível.");
         } catch (e) {
             console.error("[Lobby] Error in findOrCreateAndJoin:", e);
+            if (!this.isSceneActive() || !this.instructionText) return;
             let userMsg = "Erro na conexão: ";
-            if (e.message && e.message.includes("failed to fetch")) {
+            if (e && e.message && e.message.includes("Failed to fetch")) {
                 userMsg += "O servidor Supabase está offline ou pausado.";
-            } else if (e.message) {
+            } else if (e && e.message) {
                 userMsg += e.message;
             } else {
                 userMsg += "Ocorreu um erro desconhecido ao entrar na sala.";
             }
-
-            this.instructionText.setText(userMsg);
-            alert(userMsg + "\n\nVerifique se o projeto Supabase foi pausado por inatividade no dashboard da Supabase.");
+            this.instructionText.setFill('#ff5555').setText(userMsg);
+        } finally {
+            this.joining = false;
         }
     }
 
-    async joinRoom(room) {
-        const { data: existingPlayers } = await supabase
-            .from('ludo_players')
-            .select('color')
-            .eq('room_id', room.id);
-        
-        const takenColors = existingPlayers?.map(p => p.color) || [];
-        
-        // Custom Rule: If 2 players, use RED and YELLOW
-        let availableColors = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
-        if (room.max_players === 2) {
-            // In TEAM_AI, the two humans are RED and YELLOW
-            availableColors = ['RED', 'YELLOW'];
+    async joinRoom(room, variation = null, maxPlayers = null) {
+        if (!room || !room.id || !this.isSceneActive()) return false;
+
+        const roomMax = Number(room.max_players) || Number(maxPlayers) || 2;
+        const roomVariation = variation || this.deriveVariation(room.name);
+
+        const existingPlayers = await this.getFreshPlayers(room.id);
+        if (!this.isSceneActive()) return false;
+        if (!existingPlayers) throw new Error("Falha ao consultar jogadores da sala.");
+        if (existingPlayers.length >= roomMax) return false;
+
+        const takenColors = existingPlayers.map(p => p.color);
+
+        // Custom Rule: If 2 players, use RED and YELLOW (also the two humans in TEAM_AI).
+        const availableColors = roomMax === 2 ? ['RED', 'YELLOW'] : ALL_COLORS.slice();
+
+        let chosenColor = null;
+        for (const color of availableColors) {
+            if (takenColors.includes(color)) continue;
+            if (!this.isSceneActive()) return false;
+
+            const { error: insertError } = await supabase
+                .from('ludo_players')
+                .insert({
+                    room_id: room.id,
+                    color,
+                    last_active: new Date().toISOString()
+                });
+
+            if (!insertError) {
+                chosenColor = color;
+                break;
+            }
+
+            // Another client took this color simultaneously: try the next one.
+            const isDuplicate = insertError.code === '23505'
+                || (insertError.message && insertError.message.toLowerCase().includes('duplicate'));
+            if (isDuplicate) {
+                takenColors.push(color);
+                continue;
+            }
+            console.error("[Lobby] Join Error:", insertError);
+            throw insertError;
         }
 
-        this.myColor = availableColors.find(c => !takenColors.includes(c));
+        if (!chosenColor) return false;
 
-        if (!this.myColor) {
-            // This might happen if someone joined just before us
-            this.findOrCreateAndJoin(room.max_players);
-            return;
+        if (!this.isSceneActive()) {
+            // User left the lobby while the insert was in flight: clean our row.
+            supabase.from('ludo_players').delete()
+                .match({ room_id: room.id, color: chosenColor })
+                .then(() => {}, () => {});
+            return false;
         }
 
-        // Join using upsert to handle accidental double entry (refresh)
-        const { error } = await supabase.from('ludo_players').upsert({
-            room_id: room.id,
-            color: this.myColor,
-            last_active: new Date()
-        }, { onConflict: 'room_id,color' });
-
-        if (error) {
-            console.error("Lobby Join Error:", error);
-            // If already full by the time we inserted, we might get an error here or later
-        }
-
+        this.myColor = chosenColor;
         this.joinedRoom = room;
-        this.waitingOverlay.setVisible(true);
-        this.roomsContainer?.setVisible(false); // Safety check if roomsContainer exists
+        this.joinedVariation = roomVariation;
+        this.joinedMaxPlayers = roomMax;
+        this.isStarting = false;
 
-        // Add Realtime subscription to see others joining
-        if (this.roomChannel) supabase.removeChannel(this.roomChannel);
-        
-        this.roomChannel = supabase.channel(`lobby_${room.id}`)
-            .on('postgres_changes', { 
-                event: '*', 
-                schema: 'public', 
-                table: 'ludo_players', 
-                filter: `room_id=eq.${room.id}` 
+        if (this.waitingTitle) this.waitingTitle.setText('PROCURANDO JOGADORES');
+        if (this.waitingStatus) this.waitingStatus.setText('Aguardando oponentes...');
+        if (this.waitingOverlay) this.waitingOverlay.setVisible(true);
+        if (this.roomsContainer) this.roomsContainer.setVisible(false);
+
+        this.subscribeToRoom(room.id);
+        this.startHeartbeat();
+        this.startFallbackTimer();
+        this.onPlayerUpdate();
+        return true;
+    }
+
+    subscribeToRoom(roomId) {
+        this.removeChannel();
+        const channelName = `lobby_${roomId}_${Date.now()}`;
+        this.roomChannel = supabase.channel(channelName)
+            .on('postgres_changes', {
+                event: '*',
+                schema: 'public',
+                table: 'ludo_players',
+                filter: `room_id=eq.${roomId}`
             }, () => {
+                if (!this.joinedRoom || this.joinedRoom.id !== roomId) return;
                 this.onPlayerUpdate();
             })
             .subscribe();
+    }
 
-        this.onPlayerUpdate();
+    removeChannel() {
+        if (this.roomChannel) {
+            const ch = this.roomChannel;
+            this.roomChannel = null;
+            try {
+                const result = supabase.removeChannel(ch);
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch (e) {
+                // ignore
+            }
+        }
+    }
 
-        // FALLBACK: Reinforcement timer to check players every 2 seconds if Realtime fails
-        if (this.fallbackTimer) this.fallbackTimer.remove();
+    startFallbackTimer() {
+        if (this.fallbackTimer) {
+            this.fallbackTimer.remove();
+            this.fallbackTimer = null;
+        }
         this.fallbackTimer = this.time.addEvent({
             delay: 2500,
             callback: () => this.onPlayerUpdate(),
@@ -285,77 +417,190 @@ export class LobbyScene extends Phaser.Scene {
         });
     }
 
-    async onPlayerUpdate() {
-        if (!this.sys || !this.sys.isActive()) return;
-        if (!this.joinedRoom || this.isStarting) return;
-
-        // Check current room status and players
-        const { data: roomData } = await supabase
-            .from('ludo_rooms')
-            .select('status, max_players')
-            .eq('id', this.joinedRoom.id)
-            .single();
-
-        const { data: players } = await supabase
-            .from('ludo_players')
-            .select('color')
-            .eq('room_id', this.joinedRoom.id);
-        
-        if (!roomData || !players) return;
-
-        const count = players.length;
-        const max = roomData.max_players;
-
-        if (this.waitingStatus) {
-            this.waitingStatus.setText(`Jogadores: ${count}/${max}`);
-        }
-        if (this.waitingRoomInfo) {
-            this.waitingRoomInfo.setText(`ID da Sala: ${this.joinedRoom.id}`);
-        }
-
-        // If room is full OR already in progress, start locally
-        if (count >= max || roomData.status === 'EM JOGO') {
-            this.isStarting = true;
-            console.log(`[Lobby] Room ${this.joinedRoom.id} is ready. Count: ${count}/${max}, Status: ${roomData.status}`);
-            
-            if (this.waitingTitle) this.waitingTitle.setText('SALA CHEIA!');
-            if (this.waitingStatus) this.waitingStatus.setText('Iniciando partida...');
-            
-            // Get all players colors and sort them to maintain consistent turn order
-            const colors = players.map(p => p.color);
-            const orderedColors = ['RED', 'BLUE', 'YELLOW', 'GREEN'].filter(c => colors.includes(c));
-            
-            // If it was us who saw it full first, update status to "EM JOGO"
-            if (roomData.status === 'LIVRE' && count >= max) {
-                await supabase.from('ludo_rooms').update({ status: 'EM JOGO' }).eq('id', this.joinedRoom.id);
+    startHeartbeat() {
+        this.stopHeartbeat();
+        this.heartbeatTimer = this.time.addEvent({
+            delay: 4000,
+            loop: true,
+            callback: () => {
+                if (!this.joinedRoom || !this.myColor) return;
+                supabase
+                    .from('ludo_players')
+                    .update({ last_active: new Date().toISOString() })
+                    .match({ room_id: this.joinedRoom.id, color: this.myColor })
+                    .then(() => {}, () => {});
             }
+        });
+    }
 
-            this.time.delayedCall(1000, () => {
-                this.startGame(orderedColors);
-            });
+    stopHeartbeat() {
+        if (this.heartbeatTimer) {
+            this.heartbeatTimer.remove();
+            this.heartbeatTimer = null;
         }
     }
 
-    async leaveRoom() {
-        if (this.joinedRoom && this.myColor) {
-            await supabase
-                .from('ludo_players')
-                .delete()
-                .match({ room_id: this.joinedRoom.id, color: this.myColor });
+    async onPlayerUpdate() {
+        if (!this.isSceneActive()) return;
+        if (!this.joinedRoom || this.isStarting) return;
+
+        if (this.checkingUpdate) {
+            this.pendingUpdate = true;
+            return;
         }
-        if (this.roomChannel) {
-            supabase.removeChannel(this.roomChannel);
-            this.roomChannel = null;
+        this.checkingUpdate = true;
+
+        const roomId = this.joinedRoom.id;
+        const myColor = this.myColor;
+        const variation = this.joinedVariation || this.deriveVariation(this.joinedRoom.name);
+        const fallbackMax = this.joinedMaxPlayers || Number(this.joinedRoom.max_players) || 2;
+        const isStillCurrentRoom = () => this.isSceneActive()
+            && this.joinedRoom && this.joinedRoom.id === roomId
+            && !this.isStarting;
+
+        try {
+            const { data: roomData, error: roomError } = await supabase
+                .from('ludo_rooms')
+                .select('status, max_players')
+                .eq('id', roomId)
+                .maybeSingle();
+
+            if (roomError) {
+                console.warn('[Lobby] Error reading room:', roomError);
+                return;
+            }
+            if (!isStillCurrentRoom() || !roomData) return;
+
+            const max = Number(roomData.max_players) || fallbackMax;
+            let players = await this.getFreshPlayers(roomId);
+            if (!isStillCurrentRoom()) return;
+            if (!players) return;
+
+            if (myColor && !players.some(p => p.color === myColor)) {
+                // Our presence row disappeared (e.g. considered stale on an unstable link): re-add it.
+                const { error: rejoinError } = await supabase
+                    .from('ludo_players')
+                    .insert({ room_id: roomId, color: myColor, last_active: new Date().toISOString() });
+                if (!isStillCurrentRoom()) return;
+                if (!rejoinError) {
+                    players = [...players, { color: myColor }];
+                } else {
+                    const retryPlayers = await this.getFreshPlayers(roomId);
+                    if (!isStillCurrentRoom()) return;
+                    if (retryPlayers && retryPlayers.some(p => p.color === myColor)) {
+                        players = retryPlayers;
+                    } else {
+                        return;
+                    }
+                }
+            }
+
+            const count = players.length;
+            if (this.waitingStatus) {
+                this.waitingStatus.setText(`Jogadores: ${count}/${max}`);
+            }
+            if (this.waitingRoomInfo) {
+                this.waitingRoomInfo.setText(`ID da Sala: ${roomId}`);
+            }
+
+            // If room is full, start locally.
+            if (count >= max) {
+                const colors = players.map(p => p.color);
+                const orderedColors = ALL_COLORS.filter(c => colors.includes(c));
+
+                if (orderedColors.length < max || (myColor && !orderedColors.includes(myColor))) {
+                    return;
+                }
+
+                this.isStarting = true;
+                console.log(`[Lobby] Room ${roomId} is ready. Count: ${count}/${max}`);
+
+                if (this.waitingTitle) this.waitingTitle.setText('SALA CHEIA!');
+                if (this.waitingStatus) this.waitingStatus.setText('Iniciando partida...');
+
+                // The first client to notice the room full marks it as in progress.
+                if (roomData.status === 'LIVRE') {
+                    try {
+                        await supabase
+                            .from('ludo_rooms')
+                            .update({ status: 'EM JOGO' })
+                            .eq('id', roomId)
+                            .eq('status', 'LIVRE');
+                    } catch (e) {
+                        // non-fatal
+                    }
+                }
+
+                if (!this.isSceneActive() || !this.joinedRoom || this.joinedRoom.id !== roomId) return;
+
+                if (this.startTimer) {
+                    this.startTimer.remove();
+                    this.startTimer = null;
+                }
+                this.startTimer = this.time.delayedCall(1000, () => {
+                    this.startTimer = null;
+                    if (!this.isSceneActive() || !this.joinedRoom || this.joinedRoom.id !== roomId) return;
+                    this.startGame(orderedColors, variation);
+                });
+            }
+        } finally {
+            this.checkingUpdate = false;
+            if (this.pendingUpdate) {
+                this.pendingUpdate = false;
+                if (this.isSceneActive() && this.joinedRoom && !this.isStarting) {
+                    this.time.delayedCall(0, () => this.onPlayerUpdate());
+                }
+            }
         }
-        this.joinedRoom = null;
-        this.myColor = null;
-        this.waitingOverlay.setVisible(false);
+    }
+
+    cleanupLobby() {
         if (this.fallbackTimer) {
             this.fallbackTimer.remove();
             this.fallbackTimer = null;
         }
-        if (this.roomsContainer) this.roomsContainer.setVisible(true);
-        this.instructionText.setText('Escolha o modo de jogo');
+        if (this.startTimer) {
+            this.startTimer.remove();
+            this.startTimer = null;
+        }
+        this.stopHeartbeat();
+        this.removeChannel();
+        this.checkingUpdate = false;
+        this.pendingUpdate = false;
+        if (this.cameras && this.cameras.main && this.fadeHandler) {
+            this.cameras.main.off('camerafadeoutcomplete', this.fadeHandler);
+            this.fadeHandler = null;
+        }
+    }
+
+    leaveRoom() {
+        const roomId = this.joinedRoom ? this.joinedRoom.id : null;
+        const color = this.myColor;
+
+        this.cleanupLobby();
+        this.isStarting = false;
+        this.joinedRoom = null;
+        this.myColor = null;
+        this.joinedVariation = null;
+        this.joinedMaxPlayers = null;
+
+        if (this.isSceneActive()) {
+            if (this.cameras && this.cameras.main) this.cameras.main.resetFX();
+            if (this.waitingOverlay) this.waitingOverlay.setVisible(false);
+            if (this.roomsContainer) this.roomsContainer.setVisible(true);
+            if (this.waitingTitle) this.waitingTitle.setText('PROCURANDO JOGADORES');
+            if (this.waitingStatus) this.waitingStatus.setText('Aguardando oponentes...');
+            if (this.instructionText) this.instructionText.setFill('#aaaaaa').setText('Escolha o modo de jogo');
+        }
+
+        if (roomId && color) {
+            return supabase
+                .from('ludo_players')
+                .delete()
+                .match({ room_id: roomId, color })
+                .then(() => {}, () => {});
+        }
+        return Promise.resolve();
     }
 
     leaveAndBack() {
@@ -363,34 +608,48 @@ export class LobbyScene extends Phaser.Scene {
         this.scene.start('MenuScene');
     }
 
-    startGame(activePlayers) {
-        if (!this.joinedRoom) return;
+    startGame(activePlayers, variation = null) {
+        if (!this.isSceneActive() || !this.joinedRoom || !this.myColor) return;
+        if (!Array.isArray(activePlayers) || !activePlayers.includes(this.myColor)) return;
 
-        let variation = 'CLASSIC';
-        if (this.joinedRoom.name.includes('DUPLAS')) variation = 'TEAM';
-        if (this.joinedRoom.name.includes('HUM vs IA')) variation = 'TEAM_AI';
-        if (this.joinedRoom.name.includes('SORTE')) variation = 'LUCK';
+        const roomId = this.joinedRoom.id;
+        const myColor = this.myColor;
+        const resolvedVariation = variation || this.joinedVariation || this.deriveVariation(this.joinedRoom.name);
 
-        this.cameras.main.fadeOut(300, 0, 0, 0);
-        this.cameras.main.once('camerafadeoutcomplete', () => {
+        // Stop lobby polling before the transition; GameScene takes over presence.
+        if (this.fallbackTimer) {
+            this.fallbackTimer.remove();
+            this.fallbackTimer = null;
+        }
+
+        if (this.fadeHandler) {
+            this.cameras.main.off('camerafadeoutcomplete', this.fadeHandler);
+            this.fadeHandler = null;
+        }
+        this.fadeHandler = () => {
+            this.fadeHandler = null;
+            if (!this.isSceneActive()) return;
+            if (!this.joinedRoom || this.joinedRoom.id !== roomId) return;
             this.scene.start('GameScene', {
                 mode: 'ONLINE',
-                roomId: this.joinedRoom.id,
-                playerColor: this.myColor,
-                activePlayers: activePlayers,
-                gameVariation: variation
+                roomId,
+                playerColor: myColor,
+                activePlayers,
+                gameVariation: resolvedVariation
             });
-        });
+        };
+        this.cameras.main.once('camerafadeoutcomplete', this.fadeHandler);
+        this.cameras.main.fadeOut(300, 0, 0, 0);
     }
 
     createWaitingOverlay(cx, cy, W, H) {
         this.waitingOverlay = this.add.container(0, 0).setDepth(200).setVisible(false);
 
-        // Semi-transparent background
-        const bg = this.add.rectangle(0, 0, W, H, 0x000000, 0.85).setOrigin(0);
-        
+        // Semi-transparent background (oversized to cover any viewport aspect)
+        const bg = this.add.rectangle(cx, cy, W * 4, H * 4, 0x000000, 0.85).setOrigin(0.5);
+
         // Panel
-        const panelW = 400, panelH = 300;
+        const panelW = 360, panelH = 300;
         const panel = this.add.graphics();
         panel.fillStyle(0x1a1a2e, 1);
         panel.fillRoundedRect(cx - panelW/2, cy - panelH/2, panelW, panelH, 20);
@@ -400,7 +659,7 @@ export class LobbyScene extends Phaser.Scene {
         // Animated Spinner (Circle)
         const spinner = this.add.graphics();
         spinner.lineStyle(4, 0x2196F3, 1);
-        spinner.strokeCircle(cx, cy - 40, 30);
+        spinner.strokeCircle(cx, cy - 50, 26);
         this.tweens.add({
             targets: spinner,
             angle: 360,
@@ -408,32 +667,33 @@ export class LobbyScene extends Phaser.Scene {
             repeat: -1
         });
 
-        this.waitingTitle = this.add.text(cx, cy + 30, 'PROCURANDO JOGADORES', {
-            fontSize: '22px', fontFamily: 'Arial Black', fill: '#ffffff'
+        this.waitingTitle = this.add.text(cx, cy + 8, 'PROCURANDO JOGADORES', {
+            fontSize: '20px', fontFamily: 'Arial Black', fill: '#ffffff'
         }).setOrigin(0.5);
 
-        this.waitingStatus = this.add.text(cx, cy + 70, 'Aguardando oponentes...', {
-            fontSize: '16px', fontFamily: 'Arial', fill: '#aaaaaa'
+        this.waitingStatus = this.add.text(cx, cy + 46, 'Aguardando oponentes...', {
+            fontSize: '15px', fontFamily: 'Arial', fill: '#aaaaaa'
         }).setOrigin(0.5);
 
-        this.waitingRoomInfo = this.add.text(cx, cy + 95, '', {
+        this.waitingRoomInfo = this.add.text(cx, cy + 72, '', {
             fontSize: '11px', fontFamily: 'Arial', fill: '#666666'
         }).setOrigin(0.5);
 
-        const cancelBtn = this.add.text(cx, cy + 120, 'CANCELAR', {
+        const cancelBtn = this.add.text(cx, cy + 112, 'CANCELAR', {
             fontSize: '14px', fontFamily: 'Arial Black', fill: '#ff5555',
             backgroundColor: '#222', padding: { x: 20, y: 10 }
         })
         .setOrigin(0.5)
         .setInteractive({ useHandCursor: true })
-        .on('pointerdown', () => this.leaveRoom());
+        .on('pointerdown', () => {
+            if (this.joining) return;
+            this.leaveRoom();
+        });
 
-        this.waitingOverlay.add([bg, panel, spinner, this.waitingTitle, this.waitingStatus, cancelBtn]);
+        this.waitingOverlay.add([bg, panel, spinner, this.waitingTitle, this.waitingStatus, this.waitingRoomInfo, cancelBtn]);
     }
 
     shutdown() {
-        if (this.roomChannel) supabase.removeChannel(this.roomChannel);
-        if (this.fallbackTimer) this.fallbackTimer.remove();
+        this.cleanupLobby();
     }
 }
-

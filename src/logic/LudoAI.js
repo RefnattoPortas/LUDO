@@ -1,3 +1,5 @@
+import { LAST_RING_POS, FINISH_POS } from './LudoLogic.js';
+
 export class LudoAI {
     /**
      * @param {LudoLogic} logic The game logic instance
@@ -7,9 +9,9 @@ export class LudoAI {
     }
 
     /**
-     * Decides Which piece to move based on a "Greedy" strategy
-     * @param {string} color The player color
-     * @param {number} roll The dice roll
+     * Decides which piece to move based on a greedy strategy.
+     * @param {string} color Turn color (kept for compatibility)
+     * @param {number} roll Current dice value
      * @returns {number|null} The index of the piece to move (0-3)
      */
     decideMove(color, roll) {
@@ -25,86 +27,85 @@ export class LudoAI {
         });
 
         if (moves.length === 0) return null;
-
-        // Sort by score descending
         moves.sort((a, b) => b.score - a.score);
         return moves[0].index;
     }
 
     calculateMoveScore(color, index, currentPos, roll) {
         let score = 0;
-        const newPos = (currentPos === 0) ? 1 : currentPos + roll;
+        const newPos = currentPos === 0 ? 1 : currentPos + roll;
 
-        // 1. Priority: Capturing an opponent (The "Greedy" part)
-        const captures = this.logic.checkCaptures(color, newPos, false);
-        if (captures && captures.length > 0) {
-            score += 1000;
+        // 1. Capturing an opponent is the top priority.
+        if (newPos <= LAST_RING_POS) {
+            const captures = this.logic.checkCaptures(color, newPos, false);
+            if (captures && captures.length > 0) score += 1000 * captures.length;
         }
 
-        // 2. Priority: Getting out of base (if 6)
-        if (currentPos === 0 && roll === 6) {
-            score += 500;
-        }
+        // 2. Leave base when rolling a 6.
+        if (currentPos === 0 && roll === 6) score += 500;
 
-        // 3. Priority: Moving a piece into the home path (safe zone)
-        if (newPos > 52) {
-            score += 300;
-        }
+        // 3. Finishing a piece / entering the home stretch.
+        if (newPos === FINISH_POS) score += 800;
+        else if (newPos > LAST_RING_POS) score += 300;
 
-        // 4. Priority: Moving pieces that are already further ahead
+        // 4. Prefer advancing pieces that are already ahead.
         score += newPos * 2;
 
-        // 5. Caution: Avoid landing on a spot that might be captured (optional/future)
-        
+        // 5. Small bonus for landing on safe cells.
+        const globalPos = this.logic.getGlobalPosition(color, newPos);
+        if (globalPos !== null && [0, 8, 13, 21, 26, 34, 39, 47].includes(globalPos)) {
+            score += 20;
+        }
+
         return score;
     }
 
     /**
-     * Decides which piece to target for a selection card effect
-     * @param {string} color The player color
-     * @param {string} effectId The card effect ID
-     * @returns {{color: string, index: number}} The target
+     * Chooses the best target for a selection card, always restricted to
+     * targets considered valid by the game logic. Returns null when no valid
+     * target exists (the card should then resolve as a no-op).
+     * @param {string} color Actor color
+     * @param {string} effectId Card effect id
+     * @returns {{color: string, index: number}|null}
      */
     decideTarget(color, effectId) {
-        let targetColor = color;
-        let targetIndex = 0;
-        const players = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
-        const opponentColors = players.filter(p => {
-            const isMe = p === color;
-            const isFriendly = this.logic.gameVariation === 'TEAM' && p === this.logic.getTeammate(color);
-            return this.logic.activePlayers.includes(p) && !isMe && !isFriendly;
+        const validTargets = this.logic.getValidSelectionTargets(color, effectId);
+        if (!validTargets || validTargets.length === 0) return null;
+
+        let best = null;
+        let bestScore = -Infinity;
+
+        validTargets.forEach(target => {
+            const pos = target.pos;
+            let score = 0;
+
+            if (effectId === 'SELECT_OPP_BASE') {
+                // Send the most advanced ring piece back to base.
+                score = pos;
+            } else if (effectId === 'SELECT_OPP_ADV4') {
+                const newPos = Math.min(pos + 4, FINISH_POS);
+                score = -newPos; // helping the opponent as little as possible
+                // Avoid choices that would let the opponent capture our pieces.
+                const wouldCapture = this.logic.checkCaptures(target.color, newPos, false);
+                score -= wouldCapture.length * 1000;
+            } else if (effectId === 'SELECT_MY_START_OR_6') {
+                const newPos = pos === 0 ? 1 : Math.min(pos + 6, FINISH_POS);
+                if (newPos === FINISH_POS) score += 5000;
+                if (newPos > LAST_RING_POS) score += 400;
+                if (newPos <= LAST_RING_POS) {
+                    const captures = this.logic.checkCaptures(color, newPos, false);
+                    score += captures.length * 1000;
+                }
+                if (pos === 0) score += 150;
+                score += newPos * 2;
+            }
+
+            if (score > bestScore) {
+                bestScore = score;
+                best = { color: target.color, index: target.index };
+            }
         });
 
-        if (effectId === 'SELECT_OPP_BASE') {
-            // Target the opponent piece closest to finishing (but on board)
-            let maxPos = -1;
-            opponentColors.forEach(c => {
-                this.logic.pieces[c].forEach((pos, idx) => {
-                    if (pos > 0 && pos < 57 && pos > maxPos) {
-                        maxPos = pos;
-                        targetColor = c;
-                        targetIndex = idx;
-                    }
-                });
-            });
-            return { color: targetColor, index: targetIndex };
-        }
-
-        if (effectId === 'SELECT_OPP_MOVE6_OR_START' || effectId === 'SELECT_OPP_ADV4') {
-            // Target the opponent piece furthest behind (to minimize help)
-            let minPos = 100;
-            opponentColors.forEach(c => {
-                this.logic.pieces[c].forEach((pos, idx) => {
-                    if (pos < 57 && pos < minPos) {
-                        minPos = pos;
-                        targetColor = c;
-                        targetIndex = idx;
-                    }
-                });
-            });
-            return { color: targetColor, index: targetIndex };
-        }
-
-        return { color: (opponentColors[0] || color), index: 0 };
+        return best;
     }
 }

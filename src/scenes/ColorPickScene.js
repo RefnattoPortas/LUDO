@@ -1,5 +1,9 @@
 import Phaser from 'phaser';
 import { COLORS, DARK_COLORS } from '../constants';
+import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
+
+const DESIGN_W = 440;
+const DESIGN_H = 760;
 
 const COLOR_DATA = [
     { key: 'BLUE',   hex: COLORS.BLUE,   label: 'Azul',     darkHex: DARK_COLORS.BLUE },
@@ -17,7 +21,9 @@ export class ColorPickScene extends Phaser.Scene {
         this.mode = data?.mode || 'IA';
         this.gameVariation = 'CLASSIC'; // CLASSIC, TEAM, LUCK
         this.selectedColors = [];
-        this.playerCount = (this.mode === 'LOCAL') ? 4 : 2; 
+        this.playerCount = (this.mode === 'LOCAL') ? 4 : 2;
+        this.starting = false;
+        this.isReady = false;
     }
 
     preload() {
@@ -25,44 +31,40 @@ export class ColorPickScene extends Phaser.Scene {
     }
 
     create() {
-        const cx = this.cameras.main.centerX;
-        const cy = this.cameras.main.centerY;
-        const W = this.cameras.main.width;
-        const H = this.cameras.main.height;
+        setupResponsiveStage(this, DESIGN_W, DESIGN_H, 1.5);
+        createResponsiveBackground(this, 'color_pick_bg', 0.6, -5);
 
-        // Background
-        const bg = this.add.image(cx, cy, 'color_pick_bg');
-        bg.setScale(Math.max(W / bg.width, H / bg.height) || 1);
-
-        // Dark overlay
-        this.add.rectangle(0, 0, W, H, 0x000000, 0.6).setOrigin(0);
+        const cx = DESIGN_W / 2;
+        const cy = DESIGN_H / 2;
+        const W = DESIGN_W;
+        const H = DESIGN_H;
 
         // Back button
-        const backBtn = this.add.text(30, 30, '← Voltar', {
-            fontSize: '17px', fontFamily: 'Arial', fill: '#ffffff',
+        const backBtn = this.add.text(24, 24, '← Voltar', {
+            fontSize: '16px', fontFamily: 'Arial', fill: '#ffffff',
             backgroundColor: '#333333', padding: { x: 10, y: 6 }
         })
         .setInteractive({ useHandCursor: true })
         .on('pointerdown', () => this.scene.start('MenuScene'));
 
         // Title
-        this.titleText = this.add.text(cx, 80, this.mode === 'LOCAL' ? 'Multijogador Local' : 'Duelo contra I.A.', {
-            fontSize: '36px', fontFamily: 'Arial Black, Arial', fontWeight: 'bold', fill: '#ffffff',
+        this.titleText = this.add.text(cx, 78, this.mode === 'LOCAL' ? 'Multijogador Local' : 'Duelo contra I.A.', {
+            fontSize: '31px', fontFamily: 'Arial Black, Arial', fontWeight: 'bold', fill: '#ffffff',
             shadow: { offsetX: 2, offsetY: 3, color: '#000', blur: 8, fill: true }
         }).setOrigin(0.5);
 
-        this.instructionText = this.add.text(cx, 130, '', {
-            fontSize: '17px', fontFamily: 'Arial', fill: '#aaaaaa'
+        this.instructionText = this.add.text(cx, 120, '', {
+            fontSize: '16px', fontFamily: 'Arial', fill: '#aaaaaa'
         }).setOrigin(0.5);
 
         // Selectors
-        this.createVariationSelector(cx, 175);
-        this.createPlayerCountSelector(cx, 225);
+        this.createVariationSelector(cx, 165);
+        this.createPlayerCountSelector(cx, 215);
 
         // Color cards — 2x2 grid
-        const gridY = cy + 75;
-        const gapX = 75; // Smaller horizontal gap
-        const gapY = 85; // Smaller vertical gap
+        const gridY = cy + 70;
+        const gapX = 75;
+        const gapY = 85;
         const positions = [
             { x: cx - gapX, y: gridY - gapY }, { x: cx + gapX, y: gridY - gapY },
             { x: cx - gapX, y: gridY + gapY }, { x: cx + gapX, y: gridY + gapY },
@@ -86,7 +88,7 @@ export class ColorPickScene extends Phaser.Scene {
         ];
         this.varButtons = [];
         vars.forEach((v, i) => {
-            const btnX = x + (i - 1) * 120;
+            const btnX = x + (i - 1) * 122;
             const container = this.add.container(btnX, y);
             const bg = this.add.graphics();
             const txt = this.add.text(0, 0, v.label, {
@@ -96,8 +98,12 @@ export class ColorPickScene extends Phaser.Scene {
             container.add([bg, txt]);
             container.setInteractive(new Phaser.Geom.Rectangle(-55, -20, 110, 40), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
             container.on('pointerdown', () => {
+                if (this.starting) return;
                 this.gameVariation = v.id;
-                if (v.id === 'TEAM') this.playerCount = 4; // Force 4 players for Team mode
+                if (v.id === 'TEAM') {
+                    this.playerCount = 4; // Force 4 players for Team mode
+                    if (this.selectedColors.length > 4) this.selectedColors = this.selectedColors.slice(0, 4);
+                }
                 this.refreshUI();
             });
             this.varButtons.push({ bg, id: v.id });
@@ -118,6 +124,7 @@ export class ColorPickScene extends Phaser.Scene {
             container.add([bg, txt]);
             container.setInteractive(new Phaser.Geom.Rectangle(-45, -20, 90, 40), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
             container.on('pointerdown', () => {
+                if (this.starting) return;
                 if (this.gameVariation === 'TEAM') return; // Locked to 4 in Team mode
                 this.playerCount = num;
                 this.selectedColors = [];
@@ -139,8 +146,11 @@ export class ColorPickScene extends Phaser.Scene {
         }).setOrigin(0.5);
         this.startBtn.add([this.startBtnBg, this.startBtnLabel]);
         this.startBtn.setAlpha(0);
-        this.startBtn.setInteractive(new Phaser.Geom.Rectangle(-100, -25, 200, 50), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
-        this.startBtn.on('pointerdown', () => this.startGame(this.selectedColors));
+        this.startHitArea = new Phaser.Geom.Rectangle(-100, -25, 200, 50);
+        this.startBtn.on('pointerdown', () => {
+            if (!this.isReady || this.starting) return;
+            this.startGame(this.selectedColors);
+        });
     }
 
     refreshUI() {
@@ -151,8 +161,26 @@ export class ColorPickScene extends Phaser.Scene {
             this.instructionText.setText(this.selectedColors.length === 1 ? 'Cor escolhida!' : 'Escolha sua cor para o duelo:').setFill(this.selectedColors.length === 1 ? '#4CAF50' : '#aaa');
         }
 
-        const isReady = (this.mode === 'LOCAL' ? this.selectedColors.length === this.playerCount : this.selectedColors.length === 1);
-        this.tweens.add({ targets: this.startBtn, alpha: isReady ? 1 : 0, y: isReady ? this.cameras.main.height - 80 : this.cameras.main.height - 60, duration: 250 });
+        const isReady = !this.starting && (this.mode === 'LOCAL'
+            ? this.selectedColors.length === this.playerCount
+            : this.selectedColors.length === 1);
+        this.isReady = isReady;
+        if (this.startBtn) {
+            this.tweens.killTweensOf(this.startBtn);
+            if (isReady) {
+                if (!this.startBtn.input) {
+                    this.startBtn.setInteractive(this.startHitArea, Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
+                }
+            } else {
+                if (this.startBtn.input) this.startBtn.disableInteractive();
+            }
+            this.tweens.add({
+                targets: this.startBtn,
+                alpha: isReady ? 1 : 0,
+                y: isReady ? this.designH - 80 : this.designH - 60,
+                duration: 250
+            });
+        }
 
         if (this.varButtons) {
             this.varButtons.forEach(btn => {
@@ -227,10 +255,15 @@ export class ColorPickScene extends Phaser.Scene {
         container.setInteractive(new Phaser.Geom.Rectangle(-w/2, -h/2, w, h), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
         
         container.on('pointerdown', () => {
-            if (this.mode === 'IA') { this.selectedColors = [cd.key]; } 
-            else {
-                if (this.selectedColors.includes(cd.key)) { this.selectedColors = this.selectedColors.filter(c => c !== cd.key); } 
-                else if (this.selectedColors.length < this.playerCount) { this.selectedColors.push(cd.key); }
+            if (this.starting) return;
+            if (this.mode === 'IA') {
+                this.selectedColors = [cd.key];
+            } else {
+                if (this.selectedColors.includes(cd.key)) {
+                    this.selectedColors = this.selectedColors.filter(c => c !== cd.key);
+                } else if (this.selectedColors.length < this.playerCount) {
+                    this.selectedColors.push(cd.key);
+                }
             }
             this.refreshUI();
             this.cameras.main.shake(100, 0.005);
@@ -249,7 +282,18 @@ export class ColorPickScene extends Phaser.Scene {
     }
 
     startGame(activeColors) {
-        const userColor = activeColors[0];
+        if (this.starting) return;
+        const allowed = ['RED', 'BLUE', 'YELLOW', 'GREEN'];
+        const colors = Array.isArray(activeColors) ? activeColors.filter(c => allowed.includes(c)) : [];
+        const uniqueColors = [...new Set(colors)];
+        const requiredCount = this.mode === 'LOCAL' ? this.playerCount : 1;
+        if (uniqueColors.length !== requiredCount || uniqueColors.length === 0) {
+            this.showInvalidSelection();
+            return;
+        }
+
+        const userColor = uniqueColors[0];
+        if (!userColor) return;
         let finalActivePlayers = [userColor];
         
         if (this.mode === 'IA') {
@@ -278,15 +322,35 @@ export class ColorPickScene extends Phaser.Scene {
                 }
             }
         } else {
-            finalActivePlayers = activeColors;
+            finalActivePlayers = uniqueColors;
         }
-        
-        this.scene.start('GameScene', { 
-            mode: this.mode, 
-            activePlayers: finalActivePlayers, 
+
+        const finalUnique = [...new Set(finalActivePlayers.filter(c => c !== undefined))];
+        if (finalUnique.length !== finalActivePlayers.length || finalUnique.length < 2) {
+            // Safety: a multiplayer match always needs at least two valid colors.
+            const opposites = { RED: 'YELLOW', YELLOW: 'RED', BLUE: 'GREEN', GREEN: 'BLUE' };
+            if (finalUnique.length === 1 && opposites[userColor]) {
+                finalUnique.push(opposites[userColor]);
+                finalActivePlayers = finalUnique;
+            } else {
+                this.showInvalidSelection();
+                return;
+            }
+        }
+
+        this.starting = true;
+        this.refreshUI();
+        this.scene.start('GameScene', {
+            mode: this.mode,
+            activePlayers: finalActivePlayers,
             playerColor: userColor,
             gameVariation: this.gameVariation
         });
+    }
+
+    showInvalidSelection() {
+        this.cameras.main.shake(160, 0.008);
+        this.instructionText.setText('Selecione as cores necessárias para começar!').setFill('#ff5555');
     }
 
     drawPawn(color, darkColor) {
