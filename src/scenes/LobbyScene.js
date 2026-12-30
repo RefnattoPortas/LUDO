@@ -1,5 +1,5 @@
 import Phaser from 'phaser';
-import { supabase } from '../supabase';
+import { supabase, isNetworkAvailable } from '../supabase';
 import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
 
 const STALE_MS = 20000; // players without heartbeat for 20s are considered gone
@@ -65,9 +65,47 @@ export class LobbyScene extends Phaser.Scene {
         // Waiting Overlay (hidden by default)
         this.createWaitingOverlay(cx, cy, W, H);
 
-        // Phaser does not call a plain shutdown() method automatically.
-        this.events.once('shutdown', () => this.cleanupLobby());
-        this.events.once('destroy', () => this.cleanupLobby());
+        // React to connection changes while the lobby is open.
+        this._handleNetworkChange = () => this.handleNetworkChange();
+        window.addEventListener('online', this._handleNetworkChange);
+        window.addEventListener('offline', this._handleNetworkChange);
+        this.events.once('shutdown', () => {
+            this.removeNetworkListeners();
+            this.cleanupLobby();
+        });
+        this.events.once('destroy', () => {
+            this.removeNetworkListeners();
+            this.cleanupLobby();
+        });
+
+        this.handleNetworkChange();
+    }
+
+    removeNetworkListeners() {
+        if (!this._handleNetworkChange) return;
+        window.removeEventListener('online', this._handleNetworkChange);
+        window.removeEventListener('offline', this._handleNetworkChange);
+        this._handleNetworkChange = null;
+    }
+
+    handleNetworkChange() {
+        if (!this.isSceneActive()) return;
+        if (!isNetworkAvailable()) {
+            if (this.joinedRoom) {
+                // Drop the pending room; online play cannot work offline.
+                this.leaveRoom();
+            }
+            if (this.instructionText) {
+                this.instructionText
+                    .setFill('#fbbf24')
+                    .setText('Sem internet. Volte e jogue contra I.A. ou no Multiplayer Local.');
+            }
+            return;
+        }
+        if (!this.joinedRoom && !this.isStarting && this.instructionText
+            && this.instructionText.text.includes('Sem internet')) {
+            this.instructionText.setFill('#aaaaaa').setText('Escolha o modo de jogo');
+        }
     }
 
     createAddButtons(x, y) {
@@ -220,6 +258,14 @@ export class LobbyScene extends Phaser.Scene {
 
     async findOrCreateAndJoin(maxPlayers, variation = 'CLASSIC') {
         if (this.joining || this.joinedRoom || this.isStarting) return;
+        if (!isNetworkAvailable()) {
+            if (this.instructionText) {
+                this.instructionText
+                    .setFill('#fbbf24')
+                    .setText('Sem internet. Volte e jogue contra I.A. ou no Multiplayer Local.');
+            }
+            return;
+        }
         this.joining = true;
         if (this.instructionText) {
             this.instructionText.setFill('#aaaaaa').setText('Buscando sala...');
@@ -289,15 +335,17 @@ export class LobbyScene extends Phaser.Scene {
         } catch (e) {
             console.error("[Lobby] Error in findOrCreateAndJoin:", e);
             if (!this.isSceneActive() || !this.instructionText) return;
-            let userMsg = "Erro na conexão: ";
-            if (e && e.message && e.message.includes("Failed to fetch")) {
-                userMsg += "O servidor Supabase está offline ou pausado.";
-            } else if (e && e.message) {
-                userMsg += e.message;
+            const errorText = `${e?.name || ''} ${e?.message || ''}`;
+            const looksOffline = !isNetworkAvailable()
+                || /failed to fetch|network|offline|load failed|fetch/i.test(errorText);
+            if (looksOffline) {
+                this.instructionText
+                    .setFill('#fbbf24')
+                    .setText('Sem internet. Volte e jogue contra I.A. ou no Multiplayer Local.');
             } else {
-                userMsg += "Ocorreu um erro desconhecido ao entrar na sala.";
+                const detail = e && e.message ? e.message : 'Ocorreu um erro desconhecido ao entrar na sala.';
+                this.instructionText.setFill('#ff5555').setText(`Erro na conexão: ${detail}`);
             }
-            this.instructionText.setFill('#ff5555').setText(userMsg);
         } finally {
             this.joining = false;
         }

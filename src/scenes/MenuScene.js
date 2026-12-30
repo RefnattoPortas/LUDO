@@ -1,6 +1,7 @@
 import Phaser from 'phaser';
 import { Capacitor } from '@capacitor/core';
 import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
+import { isNetworkAvailable } from '../supabase';
 
 const DESIGN_W = 460;
 const DESIGN_H = 760;
@@ -51,6 +52,13 @@ export class MenuScene extends Phaser.Scene {
             shadow: { offsetX: 1, offsetY: 2, color: '#000', blur: 4, fill: true }
         }).setOrigin(0.5);
 
+        // Connection status pill (top-right).
+        this.statusBadge = this.add.text(W - 14, 14, 'ONLINE', {
+            fontSize: '11px', fontFamily: 'Arial', fontStyle: 'bold',
+            color: '#bbf7d0', backgroundColor: '#14532d',
+            padding: { x: 8, y: 4 }
+        }).setOrigin(1, 0).setDepth(50);
+
         // Mode cards
         const cardW = 390;
         const cardH = 108;
@@ -64,11 +72,11 @@ export class MenuScene extends Phaser.Scene {
             () => this.scene.start('ColorPickScene', { mode: 'IA' })
         );
 
-        this.createButton(
+        this.onlineCard = this.createButton(
             cx, startY + gap,
             'Multiplayer Online', 'Jogue com amigos em tempo real',
             'lobby_bg_cartoon', 0xff4d4d, cardW, cardH,
-            () => this.scene.start('LobbyScene')
+            () => this.openOnlineMode()
         );
 
         this.createButton(
@@ -85,11 +93,18 @@ export class MenuScene extends Phaser.Scene {
 
         // Small footer badge.
         const footerY = H - 34;
-        this.add.text(cx, footerY, isNative ? 'Versão Android • Ludo Online' : 'Disponível também para Android', {
+        this.footerText = this.add.text(cx, footerY, isNative ? 'Versão Android • Ludo Online' : 'Disponível também para Android', {
             fontSize: '13px',
             fontFamily: 'Arial',
             fill: '#94a3b8'
         }).setOrigin(0.5);
+
+        this.applyNetworkState();
+        this._handleNetworkChange = () => this.applyNetworkState();
+        window.addEventListener('online', this._handleNetworkChange);
+        window.addEventListener('offline', this._handleNetworkChange);
+        this.events.once('shutdown', () => this.cleanupMenu());
+        this.events.once('destroy', () => this.cleanupMenu());
 
         // Soft entrance animation for the mode cards.
         const cards = this.children.list.filter(obj => obj.type === 'Container');
@@ -104,6 +119,80 @@ export class MenuScene extends Phaser.Scene {
                 delay: 80 + i * 70,
                 ease: 'Cubic.easeOut'
             });
+        });
+    }
+
+    cleanupMenu() {
+        if (this._handleNetworkChange) {
+            window.removeEventListener('online', this._handleNetworkChange);
+            window.removeEventListener('offline', this._handleNetworkChange);
+            this._handleNetworkChange = null;
+        }
+    }
+
+    openOnlineMode() {
+        if (!isNetworkAvailable()) {
+            this.showToast('Sem internet. Jogue contra I.A. ou no Multiplayer Local.');
+            return;
+        }
+        this.scene.start('LobbyScene');
+    }
+
+    applyNetworkState() {
+        const online = isNetworkAvailable();
+        if (this.statusBadge) {
+            this.statusBadge.setStyle({
+                fontFamily: 'Arial', fontStyle: 'bold', fontSize: '11px',
+                color: online ? '#bbf7d0' : '#fde68a',
+                backgroundColor: online ? '#14532d' : '#92400e',
+                padding: { x: 8, y: 4 }
+            });
+            this.statusBadge.setText(online ? 'ONLINE' : 'OFFLINE');
+        }
+        if (this.onlineCard && this.onlineCard.subtitleText) {
+            this.onlineCard.subtitleText.setText(
+                online ? 'Jogue com amigos em tempo real' : 'Sem internet no momento'
+            );
+        }
+        if (this.footerText) {
+            const isNative = Capacitor.isNativePlatform();
+            if (online) {
+                this.footerText
+                    .setText(isNative ? 'Versão Android • Ludo Online' : 'Disponível também para Android')
+                    .setColor('#94a3b8');
+            } else {
+                this.footerText
+                    .setText('Modo offline disponível: I.A. e Multiplayer Local')
+                    .setColor('#fbbf24');
+            }
+        }
+    }
+
+    showToast(message) {
+        if (this.menuToast) {
+            this.menuToast.destroy();
+            this.menuToast = null;
+        }
+        const toast = this.add.text(DESIGN_W / 2, DESIGN_H - 86, message, {
+            fontSize: '13px',
+            fontFamily: 'Arial',
+            fontStyle: 'bold',
+            color: '#fde68a',
+            backgroundColor: '#3b1d0a',
+            padding: { x: 12, y: 8 },
+            align: 'center',
+            wordWrap: { width: 380 }
+        }).setOrigin(0.5).setDepth(100);
+        this.menuToast = toast;
+        this.tweens.add({
+            targets: toast,
+            alpha: 0,
+            delay: 2300,
+            duration: 350,
+            onComplete: () => {
+                if (toast.active) toast.destroy();
+                if (this.menuToast === toast) this.menuToast = null;
+            }
         });
     }
 
@@ -156,6 +245,7 @@ export class MenuScene extends Phaser.Scene {
             fontFamily: 'Arial',
             fill: '#cbd5e1'
         }).setOrigin(0, 0.5);
+        container.subtitleText = sub;
 
         const hoverOverlay = this.add.graphics();
         hoverOverlay.fillStyle(themeColor, 0.16);
