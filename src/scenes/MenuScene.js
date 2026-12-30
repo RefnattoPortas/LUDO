@@ -1,4 +1,5 @@
 import Phaser from 'phaser';
+import { Capacitor } from '@capacitor/core';
 import { setupResponsiveStage, createResponsiveBackground } from '../utils/responsive';
 
 const DESIGN_W = 460;
@@ -23,101 +24,242 @@ export class MenuScene extends Phaser.Scene {
         const W = DESIGN_W;
         const H = DESIGN_H;
         const cx = W / 2;
+        const isNative = Capacitor.isNativePlatform();
+
+        // Decorative glow behind the title.
+        const titleGlow = this.add.graphics();
+        titleGlow.fillStyle(0x7dd3fc, 0.10);
+        titleGlow.fillEllipse(cx, H * 0.12, 300, 110);
+        titleGlow.setDepth(-1);
 
         // Title
-        this.add.text(cx, H * 0.18, 'LUDO ONLINE', {
-            fontSize: '54px',
-            fontFamily: 'Arial',
+        this.add.text(cx, H * 0.105, 'LUDO ONLINE', {
+            fontSize: '50px',
+            fontFamily: 'Arial Black, Arial',
             fontWeight: 'bold',
             fill: '#ffffff',
-            shadow: { offsetX: 3, offsetY: 3, color: '#000', blur: 5, fill: true }
+            stroke: '#0b1220',
+            strokeThickness: 5,
+            shadow: { offsetX: 3, offsetY: 4, color: '#000', blur: 8, fill: true }
         }).setOrigin(0.5);
 
-        this.add.text(cx, H * 0.28, 'Escolha o Modo de Jogo', {
-            fontSize: '24px',
-            fill: '#888888'
+        this.add.text(cx, H * 0.165, 'Escolha o Modo de Jogo', {
+            fontSize: '21px',
+            fontFamily: 'Arial',
+            fontStyle: 'bold',
+            fill: '#cbd5e1',
+            shadow: { offsetX: 1, offsetY: 2, color: '#000', blur: 4, fill: true }
         }).setOrigin(0.5);
 
-        // Buttons
-        // Button 1 (IA): Green
-        this.createButton(cx, H * 0.43, 'Jogar contra I.A.', 'color_pick_bg', 0x00ee00, () => {
-            this.scene.start('ColorPickScene', { mode: 'IA' });
-        });
+        // Mode cards
+        const cardW = 390;
+        const cardH = 108;
+        const startY = isNative ? H * 0.31 : H * 0.275;
+        const gap = isNative ? 142 : 124;
 
-        // Button 2 (Online): Red
-        this.createButton(cx, H * 0.63, 'Multiplayer Online', 'lobby_bg_cartoon', 0xff3333, () => {
-            this.scene.start('LobbyScene');
-        });
+        this.createButton(
+            cx, startY,
+            'Jogar contra I.A.', 'Duelo rápido • 2 a 4 jogadores',
+            'color_pick_bg', 0x22c55e, cardW, cardH,
+            () => this.scene.start('ColorPickScene', { mode: 'IA' })
+        );
 
-        // Button 3 (Local): Yellow
-        this.createButton(cx, H * 0.83, 'Multiplayer Local', 'game_bg', 0xffd700, () => {
-            this.scene.start('ColorPickScene', { mode: 'LOCAL' });
+        this.createButton(
+            cx, startY + gap,
+            'Multiplayer Online', 'Jogue com amigos em tempo real',
+            'lobby_bg_cartoon', 0xff4d4d, cardW, cardH,
+            () => this.scene.start('LobbyScene')
+        );
+
+        this.createButton(
+            cx, startY + gap * 2,
+            'Multiplayer Local', 'Passe o celular para os amigos',
+            'game_bg', 0xffd700, cardW, cardH,
+            () => this.scene.start('ColorPickScene', { mode: 'LOCAL' })
+        );
+
+        // Android APK download (only on the web version).
+        if (!isNative) {
+            this.createApkButton(cx, startY + gap * 3 + 6, cardW, 70);
+        }
+
+        // Small footer badge.
+        const footerY = H - 34;
+        this.add.text(cx, footerY, isNative ? 'Versão Android • Ludo Online' : 'Disponível também para Android', {
+            fontSize: '13px',
+            fontFamily: 'Arial',
+            fill: '#94a3b8'
+        }).setOrigin(0.5);
+
+        // Soft entrance animation for the mode cards.
+        const cards = this.children.list.filter(obj => obj.type === 'Container');
+        cards.forEach((obj, i) => {
+            obj.setAlpha(0);
+            obj.setScale(0.96);
+            this.tweens.add({
+                targets: obj,
+                alpha: 1,
+                scale: 1,
+                duration: 320,
+                delay: 80 + i * 70,
+                ease: 'Cubic.easeOut'
+            });
         });
     }
 
-    createButton(x, y, text, previewKey, themeColor, onClick) {
-        const btn = this.add.container(x, y);
-        const w = 378, h = 120;
-        
-        // 1. Shadow (Colored glow)
+    createButton(x, y, text, subtitle, previewKey, themeColor, w, h, onClick) {
+        const container = this.add.container(x, y);
+        const hex = `#${themeColor.toString(16).padStart(6, '0')}`;
+
         const shadow = this.add.graphics();
-        shadow.fillStyle(themeColor, 0.2);
-        shadow.fillRoundedRect(-w/2 + 5, -h/2 + 8, w, h, 20); 
-        
-        // 2. Black Translucent Background (70%)
+        shadow.fillStyle(themeColor, 0.22);
+        shadow.fillRoundedRect(-w / 2 + 4, -h / 2 + 8, w, h, 20);
+
         const bg = this.add.graphics();
-        bg.fillStyle(0x000000, 0.7);
-        bg.fillRoundedRect(-w/2, -h/2, w, h, 20);
-        
-        // Themed Border
-        bg.lineStyle(3, themeColor, 0.9);
-        bg.strokeRoundedRect(-w/2, -h/2, w, h, 20);
+        bg.fillStyle(0x0b1220, 0.78);
+        bg.fillRoundedRect(-w / 2, -h / 2, w, h, 20);
+        bg.lineStyle(3, themeColor, 0.92);
+        bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 20);
+        // top highlight
+        bg.lineStyle(1, 0xffffff, 0.14);
+        bg.strokeRoundedRect(-w / 2 + 4, -h / 2 + 4, w - 8, h - 8, 16);
 
-        // 3. Preview Image (small thumbnail inside)
-        const maskGraphics = this.make.graphics({ x, y, add: false });
-        maskGraphics.fillRoundedRect(-w/2 + 10, -h/2 + 10, 100, 100, 15);
-        const mask = maskGraphics.createGeometryMask();
+        // Thumbnail
+        const thumbSize = 84;
+        const thumbX = -w / 2 + 16;
+        const maskShape = this.make.graphics({ x, y, add: false });
+        maskShape.fillStyle(0xffffff);
+        maskShape.fillRoundedRect(thumbX, -thumbSize / 2, thumbSize, thumbSize, 15);
+        const mask = maskShape.createGeometryMask();
 
-        const preview = this.add.image(-w/2 + 60, 0, previewKey);
-        const pScale = Math.max(100 / preview.width, 100 / preview.height);
-        preview.setScale(pScale).setMask(mask);
-        
-        // Border for the preview thumbnail in theme color
+        const preview = this.add.image(thumbX + thumbSize / 2, 0, previewKey)
+            .setOrigin(0.5);
+        const scale = Math.max(thumbSize / preview.width, thumbSize / preview.height);
+        preview.setScale(scale).setMask(mask);
+
         const thumbBorder = this.add.graphics();
-        thumbBorder.lineStyle(3, themeColor, 0.6);
-        thumbBorder.strokeRoundedRect(-w/2 + 10, -h/2 + 10, 100, 100, 15);
+        thumbBorder.lineStyle(3, themeColor, 0.7);
+        thumbBorder.strokeRoundedRect(thumbX, -thumbSize / 2, thumbSize, thumbSize, 15);
 
-        // 4. Hover effect overlay (Colored)
-        const hoverOverlay = this.add.graphics();
-        hoverOverlay.fillStyle(themeColor, 0.15);
-        hoverOverlay.fillRoundedRect(-w/2, -h/2, w, h, 20);
-        hoverOverlay.setAlpha(0);
-        
-        // 5. Text (White with theme shadow)
-        const txt = this.add.text(60, 0, text, {
-            fontSize: '26px',
-            fontFamily: 'Arial Black',
-            fill: '#ffffff',
+        const label = this.add.text(thumbX + thumbSize + 16, -14, text, {
+            fontSize: '21px',
+            fontFamily: 'Arial Black, Arial',
             fontWeight: 'bold',
+            fill: '#ffffff',
             stroke: '#000000',
             strokeThickness: 3,
-            shadow: { offsetX: 0, offsetY: 0, color: '#' + themeColor.toString(16).padStart(6, '0'), blur: 10, fill: true }
+            shadow: { offsetX: 1, offsetY: 2, color: '#000', blur: 4, fill: true }
+        }).setOrigin(0, 0.5);
+
+        const sub = this.add.text(thumbX + thumbSize + 16, 15, subtitle, {
+            fontSize: '12.5px',
+            fontFamily: 'Arial',
+            fill: '#cbd5e1'
+        }).setOrigin(0, 0.5);
+
+        const hoverOverlay = this.add.graphics();
+        hoverOverlay.fillStyle(themeColor, 0.16);
+        hoverOverlay.fillRoundedRect(-w / 2, -h / 2, w, h, 20);
+        hoverOverlay.setAlpha(0);
+
+        // Put overlay under the content but above the card background.
+        const children = [shadow, bg, preview, thumbBorder, label, sub, hoverOverlay];
+        container.add(children);
+
+        container.setSize(w, h);
+        container.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
+
+        container.on('pointerdown', () => {
+            container.setScale(0.96);
+        });
+        container.on('pointerup', () => {
+            container.setScale(1);
+            onClick();
+        });
+        container.on('pointerover', () => {
+            this.tweens.add({ targets: hoverOverlay, alpha: 1, duration: 160 });
+            this.tweens.add({ targets: container, scale: 1.03, duration: 180, ease: 'Back.easeOut' });
+        });
+        container.on('pointerout', () => {
+            this.tweens.add({ targets: hoverOverlay, alpha: 0, duration: 140 });
+            this.tweens.add({ targets: container, scale: 1, duration: 160, ease: 'Sine.easeOut' });
+        });
+
+        // Keep hex available for debugging/consistency.
+        container.themeHex = hex;
+        return container;
+    }
+
+    createApkButton(x, y, w, h) {
+        const container = this.add.container(x, y);
+        const themeColor = 0x3ddc84;
+
+        const shadow = this.add.graphics();
+        shadow.fillStyle(0x3ddc84, 0.25);
+        shadow.fillRoundedRect(-w / 2 + 4, -h / 2 + 6, w, h, 18);
+
+        const bg = this.add.graphics();
+        bg.fillStyle(0x0f2a1f, 0.92);
+        bg.fillRoundedRect(-w / 2, -h / 2, w, h, 18);
+        bg.lineStyle(2.5, themeColor, 0.95);
+        bg.strokeRoundedRect(-w / 2, -h / 2, w, h, 18);
+
+        const label = this.add.text(0, -11, '⬇  Baixar APK Android', {
+            fontSize: '20px',
+            fontFamily: 'Arial Black, Arial',
+            fontWeight: 'bold',
+            fill: '#ffffff',
+            stroke: '#000000',
+            strokeThickness: 3
         }).setOrigin(0.5);
 
-        btn.add([shadow, bg, preview, thumbBorder, hoverOverlay, txt]);
-        
-        const hitArea = new Phaser.Geom.Rectangle(-w/2, -h/2, w, h);
-        btn.setInteractive(hitArea, Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
-        
-        btn.on('pointerdown', () => btn.setScale(0.96));
-        btn.on('pointerup', () => { btn.setScale(1); onClick(); });
-        btn.on('pointerover', () => {
-            this.tweens.add({ targets: hoverOverlay, alpha: 1, duration: 200 });
-            this.tweens.add({ targets: btn, scale: 1.03, duration: 150, ease: 'Back.easeOut' });
+        const sub = this.add.text(0, 15, 'Instale o jogo direto no celular', {
+            fontSize: '12px',
+            fontFamily: 'Arial',
+            fill: '#a7f3d0'
+        }).setOrigin(0.5);
+
+        const hoverOverlay = this.add.graphics();
+        hoverOverlay.fillStyle(0x3ddc84, 0.18);
+        hoverOverlay.fillRoundedRect(-w / 2, -h / 2, w, h, 18);
+        hoverOverlay.setAlpha(0);
+
+        container.add([shadow, bg, label, sub, hoverOverlay]);
+        container.setSize(w, h);
+        container.setInteractive(new Phaser.Geom.Rectangle(-w / 2, -h / 2, w, h), Phaser.Geom.Rectangle.Contains, { useHandCursor: true });
+
+        container.on('pointerdown', () => container.setScale(0.96));
+        container.on('pointerup', () => {
+            container.setScale(1);
+            this.downloadApk(label);
         });
-        btn.on('pointerout', () => {
-            btn.setScale(1);
-            this.tweens.add({ targets: hoverOverlay, alpha: 0, duration: 200 });
+        container.on('pointerover', () => {
+            this.tweens.add({ targets: hoverOverlay, alpha: 1, duration: 160 });
+            this.tweens.add({ targets: container, scale: 1.03, duration: 180, ease: 'Back.easeOut' });
         });
+        container.on('pointerout', () => {
+            this.tweens.add({ targets: hoverOverlay, alpha: 0, duration: 140 });
+            this.tweens.add({ targets: container, scale: 1, duration: 160, ease: 'Sine.easeOut' });
+        });
+
+        return container;
+    }
+
+    downloadApk(label) {
+        const link = document.createElement('a');
+        link.href = './downloads/ludo-online.apk';
+        link.download = 'ludo-online.apk';
+        link.rel = 'noopener';
+        document.body.appendChild(link);
+        link.click();
+        setTimeout(() => link.remove(), 1000);
+
+        if (label) {
+            const original = '⬇  Baixar APK Android';
+            label.setText('Preparando download...');
+            this.time.delayedCall(1800, () => {
+                if (label.active) label.setText(original);
+            });
+        }
     }
 }
